@@ -1,0 +1,1071 @@
+import json
+import math
+import random
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import AppError
+from app.db.models import (
+    AuditLog,
+    InterviewSession,
+    InterviewTurn,
+    Position,
+    Question,
+    SkillNode,
+    User,
+    UserRole,
+)
+from app.schemas.common import SessionListOut, SessionSummary
+from app.schemas.interview import (
+    AnswerOut,
+    AnswerRequest,
+    CurrentTurnOut,
+    DecisionOut,
+    DegradedEventOut,
+    NextOut,
+    ReplayOut,
+    ReplayTurnOut,
+    SessionCreateRequest,
+    SessionDetailOut,
+)
+from app.services.followup import (
+    CoverageResult,
+    evaluate_coverage,
+    fallback_followup_question,
+)
+from app.services.knowledge import search_knowledge
+from app.services.llm import LLMError, llm_client
+
+CATEGORY_ORDER = ("tech", "project", "scenario", "behavior")
+DEFAULT_CATEGORY_RATIOS = {"tech": 0.4, "project": 0.3, "scenario": 0.2, "behavior": 0.1}
+DIFFICULTY_TARGET = {"easy": 2, "medium": 3, "hard": 4}
+DIFFICULTY_LABEL = {"easy": "简单", "medium": "适中", "hard": "困难"}
+MAX_FOLLOWUPS_PER_QUESTION = 2
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _session_elapsed(session: InterviewSession, now: datetime) -> int:
+    if session.started_at is None:
+        return 0
+    return max(0, int((now - session.started_at).total_seconds()))
+
+
+def _per_question_limit(session: InterviewSession) -> int:
+    return max(1, math.ceil(session.duration_limit / max(1, session.question_count)))
+
+
+def _add_degraded(session: InterviewSession, stage: str, reason: str, message: str) -> None:
+    events = list(session.degraded_events or [])
+    if any(event.get("stage") == stage and event.get("reason") == reason for event in events):
+        return
+    events.append({"stage": stage, "reason": reason, "message": message})
+    session.degraded_events = events
+
+
+async def _audit(db: AsyncSession, user_id: int, action: str, detail: dict) -> None:
+    db.add(AuditLog(user_id=user_id, action=action, detail=detail))
+
+
+def _allocate_category_counts(question_count: int, ratios: dict) -> dict[str, int]:
+    raw_ratios = {category: max(0.0, float(ratios.get(category, 0) or 0)) for category in CATEGORY_ORDER}
+    total_ratio = sum(raw_ratios.values())
+    if total_ratio <= 0:
+        raw_ratios = dict(DEFAULT_CATEGORY_RATIOS)
+        total_ratio = sum(raw_ratios.values())
+    normalized = {category: value / total_ratio for category, value in raw_ratios.items()}
+
+    exact = {category: question_count * normalized[category] for category in CATEGORY_ORDER}
+    counts = {category: int(math.floor(exact[category])) for category in CATEGORY_ORDER}
+    remainders = sorted(
+        CATEGORY_ORDER,
+        key=lambda category: exact[category] - counts[category],
+        reverse=True,
+    )
+    index = 0
+    while sum(counts.values()) < question_count:
+        counts[remainders[index % len(remainders)]] += 1
+        index += 1
+    return counts
+
+
+def _weighted_sample(
+    items: list[tuple[Question, float]], count: int, rng: random.Random
+) -> list[Question]:
+    pool = list(items)
+    selected: list[Question] = []
+    for _ in range(min(count, len(pool))):
+        if not pool:
+            break
+        best_index = 0
+        best_key = -1.0
+        for index, (_, weight) in enumerate(pool):
+            key = rng.random() ** (1.0 / max(float(weight), 1e-6))
+            if key > best_key:
+                best_key = key
+                best_index = index
+        selected.append(pool.pop(best_index)[0])
+    return selected
+
+
+async def _build_question_plan(
+    db: AsyncSession,
+    position: Position,
+    question_count: int,
+    difficulty: str,
+) -> list[dict]:
+    rows = (
+        await db.execute(
+            select(Question, SkillNode.weight)
+            .join(SkillNode, Question.skill_node_id == SkillNode.id)
+            .where(Question.position_id == position.id)
+        )
+    ).all()
+    if not rows:
+        raise AppError("INSUFFICIENT_QUESTIONS", "该岗位暂无可用题目，请先在管理端导入题库", 400)
+
+    template = position.interview_template or {}
+    ratios = template.get("category_ratios") or DEFAULT_CATEGORY_RATIOS
+    category_counts = _allocate_category_counts(question_count, ratios)
+    target_difficulty = DIFFICULTY_TARGET.get(difficulty, 3)
+    rng = random.Random()
+
+    by_category: dict[str, list[tuple[Question, float]]] = {category: [] for category in CATEGORY_ORDER}
+    for question, weight in rows:
+        by_category.setdefault(question.category, []).append((question, float(weight)))
+
+    selected: list[Question] = []
+    selected_ids: set[int] = set()
+
+    for category in CATEGORY_ORDER:
+        need = category_counts.get(category, 0)
+        if need <= 0:
+            continue
+        preferred = [
+            (question, weight)
+            for question, weight in by_category.get(category, [])
+            if question.id not in selected_ids
+            and abs(question.difficulty - target_difficulty) <= 1
+        ]
+        chosen = _weighted_sample(preferred, need, rng)
+        for question in chosen:
+            selected.append(question)
+            selected_ids.add(question.id)
+        if len(chosen) < need:
+            fallback_pool = [
+                (question, weight)
+                for question, weight in by_category.get(category, [])
+                if question.id not in selected_ids
+            ]
+            extra = _weighted_sample(fallback_pool, need - len(chosen), rng)
+            for question in extra:
+                selected.append(question)
+                selected_ids.add(question.id)
+
+    remaining = question_count - len(selected)
+    if remaining > 0:
+        preferred_any = [
+            (question, weight)
+            for question, weight in rows
+            if question.id not in selected_ids
+            and abs(question.difficulty - target_difficulty) <= 1
+        ]
+        for question in _weighted_sample(preferred_any, remaining, rng):
+            selected.append(question)
+            selected_ids.add(question.id)
+
+    remaining = question_count - len(selected)
+    if remaining > 0:
+        fallback_any = [
+            (question, weight) for question, weight in rows if question.id not in selected_ids
+        ]
+        for question in _weighted_sample(fallback_any, remaining, rng):
+            selected.append(question)
+            selected_ids.add(question.id)
+
+    if len(selected) < question_count:
+        raise AppError(
+            "INSUFFICIENT_QUESTIONS",
+            f"题目数量不足：需要 {question_count} 题，当前仅能抽取 {len(selected)} 题",
+            400,
+        )
+
+    rng.shuffle(selected)
+    return [
+        {
+            "question_id": question.id,
+            "skill_node_id": question.skill_node_id,
+            "category": question.category,
+            "difficulty": question.difficulty,
+            "stem": question.stem,
+            "reference_points": list(question.reference_points or []),
+            "followup_hints": list(question.followup_hints or []),
+        }
+        for question in selected
+    ]
+
+
+async def _get_turns(db: AsyncSession, session_id: int) -> list[InterviewTurn]:
+    return list(
+        (
+            await db.scalars(
+                select(InterviewTurn)
+                .where(InterviewTurn.session_id == session_id)
+                .order_by(InterviewTurn.turn_index)
+            )
+        ).all()
+    )
+
+
+async def _load_session_for_user(
+    db: AsyncSession, session_id: int, user: User
+) -> InterviewSession:
+    if user.role == UserRole.teacher.value:
+        raise AppError("AUDIO_ACCESS_FORBIDDEN", "教师无权访问学生个人面试与音频记录", 403)
+    session = await db.get(InterviewSession, session_id)
+    if session is None:
+        raise AppError("SESSION_NOT_FOUND", "面试记录不存在", 404)
+    if session.user_id != user.id:
+        raise AppError("FORBIDDEN", "无权访问该面试记录", 403)
+    return session
+
+
+def _build_detail(
+    session: InterviewSession,
+    position: Position,
+    turns: list[InterviewTurn],
+    now: datetime,
+) -> SessionDetailOut:
+    plan = session.question_plan or []
+    elapsed = _session_elapsed(session, now)
+    remaining = max(0, session.duration_limit - elapsed)
+    session_timed_out = elapsed > session.duration_limit
+    pending_turn: CurrentTurnOut | None = None
+
+    if session.status in {"in_progress", "created"} and turns:
+        last_turn = turns[-1]
+        if last_turn.status == "asking":
+            plan_item = plan[last_turn.question_index] if last_turn.question_index < len(plan) else {}
+            per_question = _per_question_limit(session)
+            question_elapsed = max(0, int((now - last_turn.asked_at).total_seconds()))
+            followup_number = sum(
+                1
+                for turn in turns
+                if turn.question_index == last_turn.question_index
+                and turn.is_followup
+                and turn.turn_index <= last_turn.turn_index
+            )
+            pending_turn = CurrentTurnOut(
+                id=last_turn.id,
+                turn_index=last_turn.turn_index,
+                question_index=last_turn.question_index,
+                is_followup=last_turn.is_followup,
+                followup_number=followup_number,
+                question_text=last_turn.question_text,
+                question_id=last_turn.question_id,
+                category=str(plan_item.get("category", "tech")),
+                difficulty=int(plan_item.get("difficulty", 3)),
+                status=last_turn.status,
+                asked_at=last_turn.asked_at,
+                per_question_limit_sec=per_question,
+                question_elapsed_seconds=question_elapsed,
+                question_remaining_seconds=max(0, per_question - question_elapsed),
+                is_over_question_limit=question_elapsed > per_question,
+            )
+
+    degraded_events = [
+        DegradedEventOut(**event)
+        for event in (session.degraded_events or [])
+        if isinstance(event, dict) and {"stage", "reason", "message"} <= set(event)
+    ]
+    return SessionDetailOut(
+        id=session.id,
+        user_id=session.user_id,
+        position_id=position.id,
+        position_code=position.code,
+        position_name=position.name,
+        mode=session.mode,
+        difficulty=session.difficulty,
+        question_count=session.question_count,
+        duration_limit=session.duration_limit,
+        interviewer_style=session.interviewer_style,
+        status=session.status,
+        started_at=session.started_at,
+        finished_at=session.finished_at,
+        is_retest_of=session.is_retest_of,
+        current_question_index=session.current_question_index,
+        total_questions=len(plan),
+        opening_text=session.opening_text,
+        elapsed_seconds=elapsed,
+        remaining_seconds=remaining,
+        session_timed_out=session_timed_out,
+        completed_main_questions=sum(
+            1 for turn in turns if not turn.is_followup and turn.answer_text is not None
+        ),
+        followup_count=sum(1 for turn in turns if turn.is_followup),
+        degraded_events=degraded_events,
+        current_turn=pending_turn,
+    )
+
+
+async def get_session_detail(
+    db: AsyncSession, session_id: int, user: User
+) -> SessionDetailOut:
+    session = await _load_session_for_user(db, session_id, user)
+    position = await db.get(Position, session.position_id)
+    if position is None:
+        raise AppError("POSITION_NOT_FOUND", "岗位不存在", 404)
+    turns = await _get_turns(db, session.id)
+    return _build_detail(session, position, turns, _utcnow())
+
+
+def _opening_fallback(position: Position, session: InterviewSession) -> str:
+    greetings = {
+        "温和": "你好，欢迎参加本次模拟面试。放轻松，就当是一次技术交流。",
+        "严格": "你好，本次模拟面试会按真实面试标准进行，请直接、准确地回答问题。",
+        "专业": "你好，欢迎参加本次模拟面试。我会从技术深度、项目经验和岗位匹配度等方面进行评估。",
+    }
+    greeting = greetings.get(session.interviewer_style, greetings["专业"])
+    minutes = max(1, round(session.duration_limit / 60))
+    return (
+        f"{greeting} 本场共 {session.question_count} 道题，预计 {minutes} 分钟。"
+        "请尽量用“结论—原因—例子”的结构清晰作答，我会根据你的回答进行追问。"
+    )
+
+
+async def _generate_opening(session: InterviewSession, position: Position) -> str:
+    fallback = _opening_fallback(position, session)
+    if not llm_client.is_configured:
+        _add_degraded(
+            session,
+            "llm",
+            "llm_not_configured",
+            "未配置 DeepSeek API Key，已启用模板话术与规则追问降级。",
+        )
+        return fallback
+    try:
+        text = await llm_client.chat_text(
+            f"你是一名{session.interviewer_style}风格的{position.name}面试官，请生成简洁自然的中文开场白。",
+            (
+                f"岗位：{position.name}\n题量：{session.question_count}\n"
+                f"时长：{round(session.duration_limit / 60)}分钟\n风格：{session.interviewer_style}\n"
+                "要求：不超过 100 字，说明会进行追问，不要透露题目答案。"
+            ),
+        )
+        return text.strip()[:500]
+    except LLMError:
+        _add_degraded(
+            session,
+            "llm",
+            "llm_request_failed",
+            "模型调用失败，已启用模板话术与规则追问降级。",
+        )
+        return fallback
+
+
+def _transition_fallback(session: InterviewSession) -> str:
+    templates = {
+        "温和": "好的，我们继续下一题，不用紧张。",
+        "严格": "回答先到这里，我们进入下一题。",
+        "专业": "好的，我们进入下一个问题。",
+    }
+    return templates.get(session.interviewer_style, templates["专业"])
+
+
+async def _generate_transition(
+    session: InterviewSession, position: Position, next_item: dict
+) -> str:
+    fallback = _transition_fallback(session)
+    if not llm_client.is_configured:
+        _add_degraded(
+            session,
+            "llm",
+            "llm_not_configured",
+            "未配置 DeepSeek API Key，已启用模板话术与规则追问降级。",
+        )
+        return fallback
+    try:
+        text = await llm_client.chat_text(
+            f"你是一名{session.interviewer_style}风格的{position.name}面试官，请生成一句自然的下一题过渡语。",
+            (
+                f"下一题类别：{next_item.get('category')}\n下一题题干：{next_item.get('stem')}\n"
+                "要求：只输出一句不超过 40 字的中文过渡语，不要重复题目内容。"
+            ),
+        )
+        return text.strip().strip('"')[:120] or fallback
+    except LLMError:
+        _add_degraded(
+            session,
+            "llm",
+            "llm_request_failed",
+            "模型调用失败，已启用模板话术与规则追问降级。",
+        )
+        return fallback
+
+
+def _rule_reason(
+    coverage: int, deep_keyword: bool, followup_allowed: bool, followup_count: int
+) -> str:
+    if not followup_allowed:
+        return f"该题追问次数已达上限（{followup_count}/{MAX_FOLLOWUPS_PER_QUESTION}），不再追问。"
+    reasons: list[str] = []
+    if coverage < 60:
+        reasons.append(f"要点覆盖率 {coverage}% 低于 60%")
+    if deep_keyword:
+        reasons.append("回答中出现可深挖关键词")
+    if reasons:
+        return "，".join(reasons) + "，决定继续追问。"
+    return f"要点覆盖率 {coverage}%，覆盖较充分且未出现可深挖关键词，进入下一题或结束。"
+
+
+def _coerce_string_list(value: object, fallback: list[str]) -> list[str]:
+    if isinstance(value, list):
+        cleaned = [str(item).strip() for item in value if str(item).strip()]
+        if cleaned:
+            return cleaned[:10]
+    return fallback
+
+
+def _coerce_bool(value: object, fallback: bool) -> bool:
+    return value if isinstance(value, bool) else fallback
+
+
+def _coerce_coverage(value: object, fallback: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    return max(0, min(100, int(round(value))))
+
+
+async def _llm_followup_decision(
+    session: InterviewSession,
+    position: Position,
+    plan_item: dict,
+    turn: InterviewTurn,
+    heuristic: CoverageResult,
+    followup_count: int,
+    followup_allowed: bool,
+    retrieved_chunks: list[dict],
+) -> dict:
+    system_prompt = (
+        f"你是一名{session.interviewer_style}风格的{position.name}面试官。"
+        "请根据题目、参考要点、候选人回答和检索片段判断是否需要追问。"
+        "判断标准：参考要点覆盖率低于60%，或回答中出现值得深挖的关键词时可以追问；"
+        "单题最多追问2次；追问必须聚焦一个具体缺口或回答中的细节，避免重复原题或一次提出多个问题。"
+        "只输出 JSON，不要输出额外文字，字段为："
+        '{"coverage":0-100,"hit_points":["..."],"miss_points":["..."],'
+        '"deep_keyword":true,"should_followup":true,"followup_question":"...","reason":"..."}'
+    )
+    user_payload = {
+        "position": position.name,
+        "question_stem": plan_item["stem"],
+        "reference_points": plan_item["reference_points"],
+        "followup_hints": plan_item["followup_hints"],
+        "candidate_answer": turn.answer_text or "",
+        "heuristic_coverage": heuristic.coverage,
+        "heuristic_hit_points": heuristic.hit_points,
+        "heuristic_miss_points": heuristic.miss_points,
+        "heuristic_deep_keyword": heuristic.deep_keyword,
+        "followup_count": followup_count,
+        "max_followups": MAX_FOLLOWUPS_PER_QUESTION,
+        "followup_allowed": followup_allowed,
+        "retrieved_snippets": [
+            {
+                "chunk_id": chunk["chunk_id"],
+                "title": chunk["doc_title"],
+                "content": chunk["content"][:320],
+            }
+            for chunk in retrieved_chunks
+        ],
+    }
+    data = await llm_client.chat_json(
+        system_prompt, json.dumps(user_payload, ensure_ascii=False)
+    )
+
+    coverage = _coerce_coverage(data.get("coverage"), heuristic.coverage)
+    hit_points = _coerce_string_list(data.get("hit_points"), heuristic.hit_points)
+    miss_points = _coerce_string_list(data.get("miss_points"), heuristic.miss_points)
+    deep_keyword = _coerce_bool(data.get("deep_keyword"), heuristic.deep_keyword)
+    should_followup = followup_allowed and (coverage < 60 or deep_keyword)
+    followup_question = str(data.get("followup_question") or "").strip()[:500]
+    if should_followup and not followup_question:
+        followup_question = fallback_followup_question(
+            plan_item,
+            CoverageResult(coverage, hit_points, miss_points, deep_keyword),
+            followup_count,
+        )
+    if not should_followup:
+        followup_question = ""
+    reason = str(data.get("reason") or "").strip()[:500]
+    if not reason:
+        reason = _rule_reason(coverage, deep_keyword, followup_allowed, followup_count)
+
+    return {
+        "coverage": coverage,
+        "hit_points": hit_points,
+        "miss_points": miss_points,
+        "deep_keyword": deep_keyword,
+        "should_followup": should_followup,
+        "followup_question": followup_question,
+        "reason": reason,
+        "source": "llm",
+        "retrieved_chunk_ids": [int(chunk["chunk_id"]) for chunk in retrieved_chunks],
+    }
+
+
+async def _decide_followup(
+    db: AsyncSession,
+    session: InterviewSession,
+    position: Position,
+    plan_item: dict,
+    turn: InterviewTurn,
+    followup_count: int,
+    followup_allowed: bool,
+) -> dict:
+    if not followup_allowed:
+        return {
+            "coverage": None,
+            "hit_points": [],
+            "miss_points": [],
+            "deep_keyword": False,
+            "should_followup": False,
+            "followup_question": "",
+            "reason": _rule_reason(0, False, False, followup_count),
+            "source": "rule",
+            "retrieved_chunk_ids": [],
+        }
+
+    heuristic = evaluate_coverage(turn.answer_text or "", plan_item["reference_points"])
+    retrieved_chunks: list[dict] = []
+    try:
+        search_result = await search_knowledge(
+            db,
+            position_id=session.position_id,
+            query=f"{plan_item['stem']}\n{turn.answer_text or ''}",
+            top_k=3,
+        )
+        retrieved_chunks = search_result["results"]
+    except AppError as exc:
+        _add_degraded(
+            session,
+            "rag",
+            exc.code.lower(),
+            "知识库检索不可用，本次追问判定仅使用参考要点。",
+        )
+    except Exception:
+        _add_degraded(
+            session,
+            "rag",
+            "embedding_unavailable",
+            "知识库检索不可用，本次追问判定仅使用参考要点。",
+        )
+
+    if llm_client.is_configured:
+        try:
+            return await _llm_followup_decision(
+                session,
+                position,
+                plan_item,
+                turn,
+                heuristic,
+                followup_count,
+                followup_allowed,
+                retrieved_chunks,
+            )
+        except LLMError:
+            _add_degraded(
+                session,
+                "llm",
+                "llm_request_failed",
+                "模型调用失败，已启用模板话术与规则追问降级。",
+            )
+    else:
+        _add_degraded(
+            session,
+            "llm",
+            "llm_not_configured",
+            "未配置 DeepSeek API Key，已启用模板话术与规则追问降级。",
+        )
+
+    should_followup = followup_allowed and (
+        heuristic.coverage < 60 or heuristic.deep_keyword
+    )
+    return {
+        "coverage": heuristic.coverage,
+        "hit_points": heuristic.hit_points,
+        "miss_points": heuristic.miss_points,
+        "deep_keyword": heuristic.deep_keyword,
+        "should_followup": should_followup,
+        "followup_question": (
+            fallback_followup_question(plan_item, heuristic, followup_count)
+            if should_followup
+            else ""
+        ),
+        "reason": _rule_reason(
+            heuristic.coverage,
+            heuristic.deep_keyword,
+            followup_allowed,
+            followup_count,
+        ),
+        "source": "fallback_rule",
+        "retrieved_chunk_ids": [int(chunk["chunk_id"]) for chunk in retrieved_chunks],
+    }
+
+
+def _build_decision_record(
+    action: str,
+    question_index: int,
+    followup_count: int,
+    core: dict,
+    reason_override: str | None = None,
+) -> dict:
+    return {
+        "action": action,
+        "reason": reason_override or core["reason"],
+        "coverage": core.get("coverage"),
+        "hit_points": core.get("hit_points") or [],
+        "miss_points": core.get("miss_points") or [],
+        "deep_keyword": bool(core.get("deep_keyword")),
+        "retrieved_chunk_ids": core.get("retrieved_chunk_ids") or [],
+        "source": core.get("source", "rule"),
+        "followup_count": followup_count,
+        "question_index": question_index,
+    }
+
+
+def _decision_out(record: dict) -> DecisionOut:
+    return DecisionOut(
+        action=record["action"],
+        reason=record["reason"],
+        coverage=record.get("coverage"),
+        hit_points=record.get("hit_points") or [],
+        miss_points=record.get("miss_points") or [],
+        deep_keyword=bool(record.get("deep_keyword")),
+        retrieved_chunk_ids=record.get("retrieved_chunk_ids") or [],
+        source=record.get("source", "rule"),
+        followup_count=int(record.get("followup_count", 0)),
+        question_index=int(record.get("question_index", 0)),
+    )
+
+
+async def create_session(
+    db: AsyncSession, user: User, payload: SessionCreateRequest
+) -> SessionDetailOut:
+    if payload.mode == "voice":
+        raise AppError("VOICE_NOT_AVAILABLE", "语音作答将在阶段 4 开放，请使用文字模式", 400)
+    if user.role != UserRole.student.value:
+        raise AppError("FORBIDDEN", "仅学生账号可以创建模拟面试", 403)
+
+    position = await db.get(Position, payload.position_id)
+    if position is None or not position.is_active:
+        raise AppError("POSITION_NOT_FOUND", "岗位不存在或已停用", 404)
+
+    plan = await _build_question_plan(
+        db, position, payload.question_count, payload.difficulty
+    )
+    template = position.interview_template or {}
+    if payload.duration_limit is not None:
+        duration_limit = payload.duration_limit
+    else:
+        default_minutes = template.get("default_duration_minutes", 25)
+        try:
+            duration_limit = int(default_minutes) * 60
+        except (TypeError, ValueError):
+            duration_limit = 25 * 60
+        duration_limit = max(30, min(7200, duration_limit))
+
+    now = _utcnow()
+    session = InterviewSession(
+        user_id=user.id,
+        position_id=position.id,
+        mode="text",
+        difficulty=payload.difficulty,
+        question_count=payload.question_count,
+        duration_limit=duration_limit,
+        interviewer_style=payload.interviewer_style,
+        status="in_progress",
+        started_at=now,
+        question_plan=plan,
+        current_question_index=0,
+        opening_text=None,
+        degraded_events=[],
+    )
+    db.add(session)
+    await db.flush()
+
+    session.opening_text = await _generate_opening(session, position)
+    first_turn = InterviewTurn(
+        session_id=session.id,
+        question_id=plan[0]["question_id"],
+        question_index=0,
+        turn_index=0,
+        is_followup=False,
+        question_text=plan[0]["stem"],
+        status="asking",
+        asked_at=now,
+    )
+    db.add(first_turn)
+    await _audit(
+        db,
+        user.id,
+        "session_create",
+        {
+            "session_id": session.id,
+            "position_id": position.id,
+            "position_code": position.code,
+            "difficulty": payload.difficulty,
+            "question_count": payload.question_count,
+            "duration_limit": duration_limit,
+            "interviewer_style": payload.interviewer_style,
+            "question_ids": [item["question_id"] for item in plan],
+        },
+    )
+    await db.commit()
+    return await get_session_detail(db, session.id, user)
+
+
+async def submit_answer(
+    db: AsyncSession, session_id: int, user: User, payload: AnswerRequest
+) -> AnswerOut:
+    session = await _load_session_for_user(db, session_id, user)
+    if session.status != "in_progress":
+        raise AppError("SESSION_NOT_IN_PROGRESS", "面试不在进行中", 409)
+
+    turns = await _get_turns(db, session.id)
+    if not turns or turns[-1].status != "asking":
+        raise AppError("NO_PENDING_QUESTION", "当前没有等待回答的题目", 409)
+
+    turn = turns[-1]
+    now = _utcnow()
+    per_question = _per_question_limit(session)
+    question_elapsed = max(0, int((now - turn.asked_at).total_seconds()))
+    total_elapsed = _session_elapsed(session, now)
+    session_timed_out = total_elapsed > session.duration_limit
+    is_timeout = question_elapsed > per_question or session_timed_out
+
+    turn.answer_text = payload.answer_text
+    turn.duration_sec = question_elapsed
+    turn.is_timeout = is_timeout
+    turn.answered_at = now
+    turn.status = "answered"
+    session.updated_at = now
+    await _audit(
+        db,
+        user.id,
+        "answer_submit",
+        {
+            "session_id": session.id,
+            "turn_id": turn.id,
+            "question_index": turn.question_index,
+            "is_followup": turn.is_followup,
+            "answer_length": len(payload.answer_text),
+            "duration_sec": question_elapsed,
+            "is_timeout": is_timeout,
+        },
+    )
+    await db.commit()
+    return AnswerOut(
+        turn_id=turn.id,
+        status="answered",
+        duration_sec=question_elapsed,
+        is_timeout=is_timeout,
+        per_question_limit_sec=per_question,
+        session_timed_out=session_timed_out,
+        message="回答已保存",
+    )
+
+
+async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut:
+    session = await _load_session_for_user(db, session_id, user)
+    if session.status != "in_progress":
+        raise AppError("SESSION_NOT_IN_PROGRESS", "面试不在进行中", 409)
+
+    turns = await _get_turns(db, session.id)
+    if not turns:
+        raise AppError("NO_PENDING_QUESTION", "没有可处理的问答记录", 409)
+    last_turn = turns[-1]
+    if last_turn.status == "asking":
+        raise AppError("ANSWER_REQUIRED", "请先提交当前题目的回答", 409)
+    if last_turn.decision is not None or last_turn.answer_text is None:
+        raise AppError("NEXT_ALREADY_PROCESSED", "当前回答已处理，请刷新面试状态", 409)
+
+    position = await db.get(Position, session.position_id)
+    if position is None:
+        raise AppError("POSITION_NOT_FOUND", "岗位不存在", 404)
+    plan = session.question_plan or []
+    if last_turn.question_index >= len(plan):
+        raise AppError("QUESTION_PLAN_INVALID", "面试题目计划数据异常", 500)
+
+    plan_item = plan[last_turn.question_index]
+    now = _utcnow()
+    total_elapsed = _session_elapsed(session, now)
+    followup_count = sum(
+        1
+        for turn in turns
+        if turn.question_index == last_turn.question_index and turn.is_followup
+    )
+
+    async def finish_with(record: dict) -> NextOut:
+        last_turn.decision = record
+        session.status = "completed"
+        session.finished_at = now
+        session.updated_at = now
+        await _audit(
+            db,
+            user.id,
+            "followup_decision",
+            {"session_id": session.id, "turn_id": last_turn.id, **record},
+        )
+        await _audit(
+            db,
+            user.id,
+            "session_finish",
+            {
+                "session_id": session.id,
+                "reason": record["reason"],
+                "status_record": "finish",
+                "turn_count": len(turns),
+            },
+        )
+        await db.commit()
+        detail = await get_session_detail(db, session.id, user)
+        return NextOut(decision=_decision_out(record), session=detail)
+
+    if total_elapsed > session.duration_limit:
+        record = _build_decision_record(
+            "finish",
+            last_turn.question_index,
+            followup_count,
+            {
+                "reason": "整场面试时长已到，自动结束面试。",
+                "coverage": None,
+                "hit_points": [],
+                "miss_points": [],
+                "deep_keyword": False,
+                "retrieved_chunk_ids": [],
+                "source": "rule",
+            },
+        )
+        return await finish_with(record)
+
+    followup_allowed = followup_count < MAX_FOLLOWUPS_PER_QUESTION
+    core = await _decide_followup(
+        db,
+        session,
+        position,
+        plan_item,
+        last_turn,
+        followup_count,
+        followup_allowed,
+    )
+
+    if core["should_followup"]:
+        action = "followup"
+        record = _build_decision_record(action, last_turn.question_index, followup_count, core)
+        last_turn.decision = record
+        new_turn = InterviewTurn(
+            session_id=session.id,
+            question_id=last_turn.question_id,
+            question_index=last_turn.question_index,
+            turn_index=len(turns),
+            is_followup=True,
+            question_text=core["followup_question"],
+            status="asking",
+            asked_at=now,
+        )
+        db.add(new_turn)
+        session.updated_at = now
+        await _audit(
+            db,
+            user.id,
+            "followup_decision",
+            {"session_id": session.id, "turn_id": last_turn.id, **record},
+        )
+        await db.commit()
+        detail = await get_session_detail(db, session.id, user)
+        return NextOut(decision=_decision_out(record), session=detail)
+
+    next_index = last_turn.question_index + 1
+    if next_index >= len(plan):
+        finish_reason = f"{core['reason']}题目已全部完成，结束面试。"
+        record = _build_decision_record(
+            "finish",
+            last_turn.question_index,
+            followup_count,
+            core,
+            reason_override=finish_reason,
+        )
+        return await finish_with(record)
+
+    next_item = plan[next_index]
+    transition = await _generate_transition(session, position, next_item)
+    question_text = f"{transition}\n\n{next_item['stem']}" if transition else next_item["stem"]
+    record = _build_decision_record("next", last_turn.question_index, followup_count, core)
+    last_turn.decision = record
+    new_turn = InterviewTurn(
+        session_id=session.id,
+        question_id=next_item["question_id"],
+        question_index=next_index,
+        turn_index=len(turns),
+        is_followup=False,
+        question_text=question_text,
+        status="asking",
+        asked_at=now,
+    )
+    db.add(new_turn)
+    session.current_question_index = next_index
+    session.updated_at = now
+    await _audit(
+        db,
+        user.id,
+        "followup_decision",
+        {"session_id": session.id, "turn_id": last_turn.id, **record},
+    )
+    await db.commit()
+    detail = await get_session_detail(db, session.id, user)
+    return NextOut(decision=_decision_out(record), session=detail)
+
+
+async def finish_session(db: AsyncSession, session_id: int, user: User) -> SessionDetailOut:
+    session = await _load_session_for_user(db, session_id, user)
+    if session.status in {"completed", "evaluated"}:
+        return await get_session_detail(db, session.id, user)
+
+    now = _utcnow()
+    turns = await _get_turns(db, session.id)
+    if turns and turns[-1].status == "answered" and turns[-1].decision is None:
+        last_turn = turns[-1]
+        last_turn.decision = _build_decision_record(
+            "finish",
+            last_turn.question_index,
+            0,
+            {
+                "reason": "用户主动结束面试。",
+                "coverage": None,
+                "hit_points": [],
+                "miss_points": [],
+                "deep_keyword": False,
+                "retrieved_chunk_ids": [],
+                "source": "rule",
+            },
+        )
+    session.status = "completed"
+    session.finished_at = now
+    session.updated_at = now
+    await _audit(
+        db,
+        user.id,
+        "session_finish",
+        {
+            "session_id": session.id,
+            "reason": "user_finish",
+            "turn_count": len(turns),
+        },
+    )
+    await db.commit()
+    return await get_session_detail(db, session.id, user)
+
+
+async def get_replay(db: AsyncSession, session_id: int, user: User) -> ReplayOut:
+    session = await _load_session_for_user(db, session_id, user)
+    position = await db.get(Position, session.position_id)
+    if position is None:
+        raise AppError("POSITION_NOT_FOUND", "岗位不存在", 404)
+    turns = await _get_turns(db, session.id)
+    now = _utcnow()
+    end_time = session.finished_at or now
+    elapsed = (
+        max(0, int((end_time - session.started_at).total_seconds()))
+        if session.started_at is not None
+        else 0
+    )
+    return ReplayOut(
+        session_id=session.id,
+        position_id=position.id,
+        position_name=position.name,
+        position_code=position.code,
+        mode=session.mode,
+        difficulty=session.difficulty,
+        interviewer_style=session.interviewer_style,
+        status=session.status,
+        question_count=session.question_count,
+        duration_limit=session.duration_limit,
+        started_at=session.started_at,
+        finished_at=session.finished_at,
+        elapsed_seconds=elapsed,
+        opening_text=session.opening_text,
+        total_turns=len(turns),
+        followup_count=sum(1 for turn in turns if turn.is_followup),
+        turns=[
+            ReplayTurnOut(
+                id=turn.id,
+                turn_index=turn.turn_index,
+                question_index=turn.question_index,
+                is_followup=turn.is_followup,
+                question_text=turn.question_text,
+                answer_text=turn.answer_text,
+                duration_sec=turn.duration_sec,
+                is_timeout=turn.is_timeout,
+                status=turn.status,
+                asked_at=turn.asked_at,
+                answered_at=turn.answered_at,
+                decision=turn.decision,
+                has_audio=bool(turn.answer_audio_path),
+            )
+            for turn in turns
+        ],
+        degraded_events=[
+            DegradedEventOut(**event)
+            for event in (session.degraded_events or [])
+            if isinstance(event, dict) and {"stage", "reason", "message"} <= set(event)
+        ],
+    )
+
+
+async def list_user_sessions(
+    db: AsyncSession, user: User
+) -> SessionListOut:
+    rows = (
+        await db.execute(
+            select(InterviewSession, Position)
+            .join(Position, InterviewSession.position_id == Position.id)
+            .where(InterviewSession.user_id == user.id)
+            .order_by(InterviewSession.id.desc())
+        )
+    ).all()
+    if not rows:
+        return SessionListOut(items=[], total=0)
+
+    session_ids = [session.id for session, _ in rows]
+    count_rows = (
+        await db.execute(
+            select(InterviewTurn.session_id, func.count(InterviewTurn.id))
+            .where(InterviewTurn.session_id.in_(session_ids))
+            .group_by(InterviewTurn.session_id)
+        )
+    ).all()
+    turn_counts = {session_id: int(count) for session_id, count in count_rows}
+
+    items = [
+        SessionSummary(
+            id=session.id,
+            position_id=position.id,
+            position_name=position.name,
+            position_code=position.code,
+            mode=session.mode,
+            difficulty=session.difficulty,
+            question_count=session.question_count,
+            duration_limit=session.duration_limit,
+            status=session.status,
+            current_question_index=session.current_question_index,
+            total_turns=turn_counts.get(session.id, 0),
+            started_at=session.started_at,
+            finished_at=session.finished_at,
+            is_retest_of=session.is_retest_of,
+        )
+        for session, position in rows
+    ]
+    return SessionListOut(items=items, total=len(items))

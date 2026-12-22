@@ -7,6 +7,7 @@ from app.db.models import User
 from app.db.session import get_db
 from app.schemas.auth import UpdateMeRequest
 from app.schemas.common import SessionListOut, UserOut
+from app.services.interview import list_user_sessions
 
 router = APIRouter(tags=["me"])
 
@@ -41,6 +42,8 @@ async def update_me(
 
 
 @router.get("/me/sessions", response_model=SessionListOut)
-async def get_my_sessions(current_user: User = Depends(get_current_user)) -> SessionListOut:
-    # 面试会话在阶段 3 产生；当前返回真实空状态，阶段 3 改为查询 interview_sessions。
-    return SessionListOut(items=[], total=0)
+async def get_my_sessions(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SessionListOut:
+    return await list_user_sessions(db, current_user)

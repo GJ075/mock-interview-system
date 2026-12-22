@@ -9,7 +9,7 @@ class Settings(BaseSettings):
 
     app_name: str = "大学生模拟面试智能评估与闭环反馈系统"
     app_env: str = "development"
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
     cors_origins: str = "http://localhost:3000"
     database_url: str = (
         "postgresql+asyncpg://postgres:mock_interview_dev_password@localhost:5433/mock_interview"
@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     knowledge_chunk_size: int = Field(default=450, ge=300, le=600)
     knowledge_chunk_overlap: int = Field(default=50, ge=0, le=200)
     knowledge_chunk_min_size: int = Field(default=310, ge=100, le=600)
+
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-chat"
+    deepseek_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    deepseek_temperature: float = Field(default=0.1, ge=0, le=1)
 
     @property
     def cors_origins_list(self) -> list[str]:

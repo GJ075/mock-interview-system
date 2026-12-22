@@ -222,3 +222,138 @@ class Resource(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+class InterviewSession(Base):
+    __tablename__ = "interview_sessions"
+    __table_args__ = (
+        CheckConstraint("mode IN ('voice', 'text')", name="ck_interview_sessions_mode"),
+        CheckConstraint(
+            "difficulty IN ('easy', 'medium', 'hard')",
+            name="ck_interview_sessions_difficulty",
+        ),
+        CheckConstraint(
+            "status IN ('created', 'in_progress', 'completed', 'evaluated')",
+            name="ck_interview_sessions_status",
+        ),
+        CheckConstraint("question_count > 0", name="ck_interview_sessions_question_count"),
+        CheckConstraint("duration_limit > 0", name="ck_interview_sessions_duration_limit"),
+        CheckConstraint(
+            "interviewer_style IN ('温和', '严格', '专业')",
+            name="ck_interview_sessions_style",
+        ),
+        Index("ix_interview_sessions_user_status", "user_id", "status"),
+        Index("ix_interview_sessions_position", "position_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    position_id: Mapped[int] = mapped_column(
+        ForeignKey("positions.id", ondelete="RESTRICT"), nullable=False
+    )
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="text", server_default="text")
+    difficulty: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="medium", server_default="medium"
+    )
+    question_count: Mapped[int] = mapped_column(Integer, nullable=False, default=6, server_default="6")
+    duration_limit: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1500, server_default="1500"
+    )
+    interviewer_style: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="专业", server_default="专业"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="created", server_default="created"
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_retest_of: Mapped[int | None] = mapped_column(
+        ForeignKey("interview_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    question_plan: Mapped[list[dict]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    current_question_index: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    opening_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    degraded_events: Mapped[list[dict]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class InterviewTurn(Base):
+    __tablename__ = "interview_turns"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('asking', 'answered', 'scored')", name="ck_interview_turns_status"
+        ),
+        UniqueConstraint("session_id", "turn_index", name="uq_interview_turns_session_turn"),
+        Index("ix_interview_turns_session_question", "session_id", "question_index"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("interview_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    question_id: Mapped[int | None] = mapped_column(
+        ForeignKey("questions.id", ondelete="SET NULL"), nullable=True
+    )
+    question_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    turn_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_followup: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    answer_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    answer_audio_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    asr_raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    asr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    duration_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    speech_features: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    consent_audio: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    is_timeout: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="asking", server_default="asking"
+    )
+    decision: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    asked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_user_action_time", "user_id", "action", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

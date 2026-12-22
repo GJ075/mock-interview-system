@@ -1,18 +1,72 @@
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.core.errors import AppError
-from app.db.models import User, UserRole
+from app.db.models import User
+from app.db.session import get_db
+from app.schemas.interview import (
+    AnswerOut,
+    AnswerRequest,
+    NextOut,
+    ReplayOut,
+    SessionCreateRequest,
+    SessionDetailOut,
+)
+from app.services import interview as interview_service
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
-@router.get("/{session_id}/replay")
+@router.post("", response_model=SessionDetailOut, status_code=status.HTTP_201_CREATED)
+async def create_session(
+    payload: SessionCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SessionDetailOut:
+    return await interview_service.create_session(db, current_user, payload)
+
+
+@router.get("/{session_id}", response_model=SessionDetailOut)
+async def get_session(
+    session_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SessionDetailOut:
+    return await interview_service.get_session_detail(db, session_id, current_user)
+
+
+@router.post("/{session_id}/answer", response_model=AnswerOut)
+async def submit_answer(
+    payload: AnswerRequest,
+    session_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AnswerOut:
+    return await interview_service.submit_answer(db, session_id, current_user, payload)
+
+
+@router.post("/{session_id}/next", response_model=NextOut)
+async def next_step(
+    session_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> NextOut:
+    return await interview_service.process_next(db, session_id, current_user)
+
+
+@router.post("/{session_id}/finish", response_model=SessionDetailOut)
+async def finish_session(
+    session_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SessionDetailOut:
+    return await interview_service.finish_session(db, session_id, current_user)
+
+
+@router.get("/{session_id}/replay", response_model=ReplayOut)
 async def get_session_replay(
     session_id: int = Path(ge=1),
     current_user: User = Depends(get_current_user),
-) -> dict:
-    # 阶段 1 先落音频访问隔离；回放数据在阶段 3 接入面试会话后填充。
-    if current_user.role == UserRole.teacher.value:
-        raise AppError("AUDIO_ACCESS_FORBIDDEN", "教师无权访问学生个人音频记录", 403)
-    raise AppError("SESSION_NOT_FOUND", "面试记录不存在", 404)
+    db: AsyncSession = Depends(get_db),
+) -> ReplayOut:
+    return await interview_service.get_replay(db, session_id, current_user)

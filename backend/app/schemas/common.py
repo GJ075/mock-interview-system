@@ -25,10 +25,16 @@ class UserOut(BaseModel):
 
 class SessionSummary(BaseModel):
     id: int
-    position_id: int | None
+    position_id: int
+    position_name: str
+    position_code: str
     mode: str
     difficulty: str | None
+    question_count: int
+    duration_limit: int
     status: str
+    current_question_index: int
+    total_turns: int = 0
     started_at: datetime | None
     finished_at: datetime | None
     is_retest_of: int | None

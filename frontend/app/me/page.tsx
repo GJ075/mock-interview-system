@@ -533,30 +533,71 @@ export default function MePage() {
               <div className="mt-5 rounded-xl border border-dashed border-[#173f33]/15 bg-[#f7f3ea]/60 px-6 py-10 text-center">
                 <p className="font-medium text-[#3d5147]">暂无面试记录</p>
                 <p className="mx-auto mt-2 max-w-md text-sm leading-7 text-[#78847c]">
-                  模拟面试模块将在阶段 3 接入。完成首场面试后，场次、报告与复测记录会出现在这里。
+                  还没有面试记录。前往“模拟面试”完成一场练习后，场次与回放会出现在这里。
                 </p>
+                <Link
+                  href="/interview"
+                  className="mt-5 inline-flex rounded-sm bg-[#173f33] px-5 py-2.5 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
+                >
+                  开始模拟面试
+                </Link>
               </div>
             ) : (
               <div className="mt-5 divide-y divide-[#173f33]/10">
-                {sessions.items.map((session) => (
-                  <article key={session.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
-                    <div>
-                      <p className="font-medium text-[#223c31]">第 {session.id} 场模拟面试</p>
-                      <p className="mt-1 text-xs text-[#78847c]">
-                        {session.mode === "voice" ? "语音作答" : "文字作答"} · {formatDate(session.started_at)}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-[#e9efe9] px-3 py-1 text-xs font-medium text-[#3f6557]">
-                      {session.status}
-                    </span>
-                  </article>
-                ))}
+                {sessions.items.map((session) => {
+                  const resumable =
+                    session.status === "in_progress" || session.status === "created";
+                  const statusLabel =
+                    session.status === "in_progress" || session.status === "created"
+                      ? "进行中"
+                      : session.status === "completed"
+                        ? "已完成"
+                        : session.status;
+                  return (
+                    <article
+                      key={session.id}
+                      className="flex flex-wrap items-center justify-between gap-3 py-4"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-[#223c31]">
+                          {session.position_name} · 第 {session.id} 场
+                        </p>
+                        <p className="mt-1 text-xs text-[#78847c]">
+                          {session.question_count} 题 · {session.total_turns} 轮问答 ·{" "}
+                          {session.mode === "voice" ? "语音作答" : "文字作答"} ·{" "}
+                          {formatDate(session.started_at)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`rounded-full px-3 py-1 text-xs font-medium ${
+                            resumable
+                              ? "bg-[#dce8de] text-[#23604d]"
+                              : "bg-[#e9efe9] text-[#3f6557]"
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                        <Link
+                          href={
+                            resumable
+                              ? `/interview/${session.id}`
+                              : `/interview/${session.id}/replay`
+                          }
+                          className="text-xs font-medium text-[#23604d] hover:underline"
+                        >
+                          {resumable ? "继续面试 →" : "查看回放 →"}
+                        </Link>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
 
           <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-[#173f33]/10 pt-5 text-xs text-[#78847c]">
-            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 2 岗位题库与知识库</span>
+            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 3 模拟面试（文字版）</span>
             <span className="font-mono">FastAPI · JWT · PostgreSQL 16</span>
           </footer>
         </main>

@@ -99,7 +99,7 @@ export default async function HomePage() {
     {
       label: "DATA",
       title: "PostgreSQL 16",
-      detail: "岗位题库已迁移 · 106 个 BGE-M3 向量片段",
+      detail: "两岗位题库与 106 个向量片段已接入面试",
       state: "已接入",
       live: true,
     },
@@ -126,33 +126,33 @@ export default async function HomePage() {
             <div>
               <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
                 <span className="h-px w-9 bg-[#a24c2f]" />
-                2026 届毕业设计 · 阶段 2
+                2026 届毕业设计 · 阶段 3
               </div>
 
               <h1 className="mt-6 font-display text-5xl leading-[1.14] tracking-tight text-[#17231e] sm:text-6xl lg:text-7xl">
-                岗位与知识库
+                模拟面试
                 <br />
                 <span className="text-[#2d6a55]">已就绪。</span>
               </h1>
 
               <p className="mt-7 max-w-xl text-[15px] leading-8 text-[#526158]">
-                系统现已内置 Java 后端与 Web 前端两个岗位的完整配置，包括技能树、7 维能力模型、四类题库、资源池与
-                BGE-M3 知识库检索。模拟面试、智能评估与闭环反馈将在后续阶段接入。
+                系统现已支持 Java 后端与 Web 前端两个岗位的文字模拟面试：按技能树权重与四类题配比组卷，单题计时与超时提醒，
+                作答后判定追问（单题最多 2 次），并支持断点续面与完整问答回放。智能评估与闭环反馈将在后续阶段接入。
               </p>
 
               <div className="mt-9 flex flex-wrap items-center gap-3">
                 <Link
                   className="inline-flex items-center gap-2 rounded-sm bg-[#173f33] px-5 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
-                  href="/positions"
+                  href="/interview"
                 >
-                  浏览岗位与能力模型
+                  开始模拟面试
                   <span aria-hidden="true">→</span>
                 </Link>
                 <Link
                   className="inline-flex items-center gap-2 rounded-sm border border-[#173f33]/20 bg-[#fbf9f4]/70 px-5 py-3 text-sm font-medium text-[#223c31] transition hover:border-[#173f33]/40 hover:bg-[#fbf9f4]"
-                  href="/me"
+                  href="/positions"
                 >
-                  个人中心
+                  岗位与知识库
                 </Link>
                 <a
                   className="inline-flex items-center gap-2 px-2 py-3 text-sm font-medium text-[#526158] transition hover:text-[#173f33]"
@@ -200,7 +200,7 @@ export default async function HomePage() {
                 <div className="flex items-baseline justify-between gap-4">
                   <dt className="text-sm text-[#5d6b63]">API 版本</dt>
                   <dd className="font-mono text-sm text-[#223c31]">
-                    {health.payload?.version ?? "0.3.0"}
+                    {health.payload?.version ?? "0.4.0"}
                   </dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-4">
@@ -213,10 +213,10 @@ export default async function HomePage() {
 
               <div className="mt-6 border-t border-[#173f33]/10 pt-5">
                 <p className="text-[11px] font-semibold tracking-[0.18em] text-[#7b877f]">
-                  阶段 2 交付
+                  阶段 3 交付
                 </p>
                 <ul className="mt-3 space-y-2.5 text-sm text-[#3d5147]">
-                  {["两岗位完整种子数据", "26 节点技能树 × 2", "四类题库 30 题 × 2", "7 维能力模型与 BARS 锚点", "BGE-M3 + pgvector 知识库 106 片段"].map(
+                  {["按技能树权重与四类题配比组卷", "文字作答与单题计时、超时标记", "追问决策（单题≤2 次）与审计记录", "断点续面与完整问答回放", "LLM 未配置时显式规则降级"].map(
                     (item) => (
                       <li key={item} className="flex items-center gap-2.5">
                         <span className="grid h-4 w-4 place-items-center rounded-full bg-[#dce8de] text-[9px] font-bold text-[#23604d]">
@@ -299,7 +299,7 @@ export default async function HomePage() {
                 六模块实施路线
               </h2>
               <p className="mt-3 text-sm leading-7 text-[#637068]">
-                用户与账号、岗位题库模块已在阶段 1–2 交付；其余模块仅作为后续阶段范围说明，每阶段验收通过后再进入下一阶段。
+                用户与账号、岗位题库、模拟面试（文字版）已在阶段 1–3 交付；其余模块仅作为后续阶段范围说明，每阶段验收通过后再进入下一阶段。
               </p>
             </div>
 
@@ -310,7 +310,7 @@ export default async function HomePage() {
                     <span className="font-display text-3xl text-[#b7b0a0]">{module.index}</span>
                     <span
                       className={`rounded-full px-2.5 py-1 text-[10px] font-medium ${
-                        module.index === "01" || module.index === "02"
+                        ["01", "02", "03"].includes(module.index)
                           ? "bg-[#dce8de] text-[#23604d]"
                           : "border border-[#173f33]/12 text-[#7a857e]"
                       }`}
@@ -322,12 +322,12 @@ export default async function HomePage() {
                   <p className="mt-2 text-xs leading-6 text-[#637068]">{module.description}</p>
                   <p
                     className={`mt-5 text-[11px] ${
-                      module.index === "01" || module.index === "02"
+                      ["01", "02", "03"].includes(module.index)
                         ? "font-medium text-[#23604d]"
                         : "text-[#989184]"
                     }`}
                   >
-                    {module.index === "01" || module.index === "02"
+                    {["01", "02", "03"].includes(module.index)
                       ? "已交付并通过阶段验收"
                       : "待后续阶段实现"}
                   </p>
@@ -339,7 +339,7 @@ export default async function HomePage() {
 
         <footer className="border-t border-[#173f33]/10 bg-[#ede8dc]/60">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-6 py-6 text-xs text-[#78847c] sm:flex-row sm:items-center sm:justify-between lg:px-10">
-            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 2 岗位题库与知识库</p>
+            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 3 模拟面试（文字版）</p>
             <p className="font-mono">Next.js 15 · FastAPI · PostgreSQL 16 / pgvector</p>
           </div>
         </footer>

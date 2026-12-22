@@ -45,10 +45,16 @@ export type UpdateMePayload = {
 
 export type SessionRecord = {
   id: number;
-  position_id: number | null;
+  position_id: number;
+  position_name: string;
+  position_code: string;
   mode: string;
   difficulty: string | null;
+  question_count: number;
+  duration_limit: number;
   status: string;
+  current_question_index: number;
+  total_turns: number;
   started_at: string | null;
   finished_at: string | null;
   is_retest_of: number | null;
@@ -57,6 +63,134 @@ export type SessionRecord = {
 export type SessionList = {
   items: SessionRecord[];
   total: number;
+};
+
+export type Difficulty = "easy" | "medium" | "hard";
+export type InterviewerStyle = "温和" | "严格" | "专业";
+
+export type SessionCreatePayload = {
+  position_id: number;
+  difficulty: Difficulty;
+  question_count: number;
+  duration_limit?: number | null;
+  interviewer_style: InterviewerStyle;
+  mode: "text";
+};
+
+export type DegradedEvent = {
+  stage: string;
+  reason: string;
+  message: string;
+};
+
+export type CurrentTurn = {
+  id: number;
+  turn_index: number;
+  question_index: number;
+  is_followup: boolean;
+  followup_number: number;
+  question_text: string;
+  question_id: number | null;
+  category: string;
+  difficulty: number;
+  status: string;
+  asked_at: string;
+  per_question_limit_sec: number;
+  question_elapsed_seconds: number;
+  question_remaining_seconds: number;
+  is_over_question_limit: boolean;
+};
+
+export type SessionDetail = {
+  id: number;
+  user_id: number;
+  position_id: number;
+  position_code: string;
+  position_name: string;
+  mode: string;
+  difficulty: string;
+  question_count: number;
+  duration_limit: number;
+  interviewer_style: string;
+  status: string;
+  started_at: string | null;
+  finished_at: string | null;
+  is_retest_of: number | null;
+  current_question_index: number;
+  total_questions: number;
+  opening_text: string | null;
+  elapsed_seconds: number;
+  remaining_seconds: number;
+  session_timed_out: boolean;
+  completed_main_questions: number;
+  followup_count: number;
+  degraded_events: DegradedEvent[];
+  current_turn: CurrentTurn | null;
+};
+
+export type AnswerResponse = {
+  turn_id: number;
+  status: string;
+  duration_sec: number;
+  is_timeout: boolean;
+  per_question_limit_sec: number;
+  session_timed_out: boolean;
+  message: string;
+};
+
+export type DecisionInfo = {
+  action: "followup" | "next" | "finish";
+  reason: string;
+  coverage: number | null;
+  hit_points: string[];
+  miss_points: string[];
+  deep_keyword: boolean;
+  retrieved_chunk_ids: number[];
+  source: string;
+  followup_count: number;
+  question_index: number;
+};
+
+export type NextResponse = {
+  decision: DecisionInfo;
+  session: SessionDetail;
+};
+
+export type ReplayTurn = {
+  id: number;
+  turn_index: number;
+  question_index: number;
+  is_followup: boolean;
+  question_text: string;
+  answer_text: string | null;
+  duration_sec: number | null;
+  is_timeout: boolean;
+  status: string;
+  asked_at: string;
+  answered_at: string | null;
+  decision: Record<string, unknown> | null;
+  has_audio: boolean;
+};
+
+export type ReplayResponse = {
+  session_id: number;
+  position_id: number;
+  position_name: string;
+  position_code: string;
+  mode: string;
+  difficulty: string;
+  interviewer_style: string;
+  status: string;
+  question_count: number;
+  duration_limit: number;
+  started_at: string | null;
+  finished_at: string | null;
+  elapsed_seconds: number;
+  opening_text: string | null;
+  total_turns: number;
+  followup_count: number;
+  turns: ReplayTurn[];
+  degraded_events: DegradedEvent[];
 };
 
 export type TeacherClassSummary = {
@@ -230,5 +364,39 @@ export const api = {
       },
       token,
     );
+  },
+  createSession(token: string, payload: SessionCreatePayload) {
+    return request<SessionDetail>(
+      "/api/v1/sessions",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  session(token: string, sessionId: number) {
+    return request<SessionDetail>(`/api/v1/sessions/${sessionId}`, {}, token);
+  },
+  submitAnswer(token: string, sessionId: number, answerText: string) {
+    return request<AnswerResponse>(
+      `/api/v1/sessions/${sessionId}/answer`,
+      { method: "POST", body: JSON.stringify({ answer_text: answerText }) },
+      token,
+    );
+  },
+  nextStep(token: string, sessionId: number) {
+    return request<NextResponse>(
+      `/api/v1/sessions/${sessionId}/next`,
+      { method: "POST" },
+      token,
+    );
+  },
+  finishSession(token: string, sessionId: number) {
+    return request<SessionDetail>(
+      `/api/v1/sessions/${sessionId}/finish`,
+      { method: "POST" },
+      token,
+    );
+  },
+  sessionReplay(token: string, sessionId: number) {
+    return request<ReplayResponse>(`/api/v1/sessions/${sessionId}/replay`, {}, token);
   },
 };

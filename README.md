@@ -2,7 +2,7 @@
 
 面向 Java 后端与 Web 前端两个岗位，提供“模拟面试 — 智能评估 — 闭环反馈”的岗位配置驱动 Web 系统。
 
-> 当前进度：**阶段 2 岗位题库与知识库**。已实现账号与 RBAC、两岗位完整配置（技能树、7 维能力模型、四类题库、资源池）、BGE-M3 + pgvector 知识库检索、管理端 CRUD 与 JSON/CSV 批量导入；模拟面试、评分、闭环反馈与管理后台将在阶段 3–8 依次实施。
+> 当前进度：**阶段 3 模拟面试（文字版）**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字模拟面试（组卷抽题、单题计时与超时标记、逐题作答、追问决策、断点续面、问答回放）；语音链路、评分报告、闭环反馈与管理后台将在阶段 4–8 依次实施。
 
 ## 技术栈
 
@@ -13,7 +13,8 @@
 | 数据库 | PostgreSQL 16 + pgvector 0.8 |
 | 认证 | bcrypt 加盐密码哈希 + JWT（HS256，有效期 24 小时） |
 | Embedding | BGE-M3（本地 HTTP 服务或 OpenAI 兼容 API）；无模型时可用 1024 维哈希开发降级 |
-| 模型与语音（后续阶段接入） | DeepSeek、ASR |
+| LLM 面试官 | DeepSeek（OpenAI 兼容）；未配置 Key 或调用失败时显式降级为模板话术 + 规则追问 |
+| 语音（阶段 4 接入） | ASR |
 | 部署 | Docker Compose（db + api + web） |
 
 ## 快速开始
@@ -71,7 +72,7 @@ docker compose down
 
 > 仅用于本地演示。`SEED_DEMO_ACCOUNTS=true` 时每次 API 容器启动都会重置上述演示账号密码，部署或答辩后请设为 `false` 并修改密码。公开注册接口只会创建学生账号。
 
-## 当前阶段（阶段 2）交付范围
+## 已完成模块（阶段 1–2）
 
 - 数据库迁移 `0002_catalog`：启用 `vector` 扩展，新增 `positions`、`skill_nodes`、`competency_models`、`questions`、`knowledge_docs`、`knowledge_chunks`、`resources`；`users.target_position_id` 增加指向 `positions.id` 的外键
 - 种子数据（`seed_catalog`）：
@@ -86,7 +87,38 @@ docker compose down
 - 前端 `/positions` 页面：岗位切换、技能树、能力模型与 BARS 锚点、知识库语义检索
 - 导入模板：`backend/templates/questions_import.json`、`backend/templates/questions_import.csv`
 
-本阶段**不包含**：面试会话与组卷、录音/ASR、评分与报告、闭环反馈、管理后台统计与审计页面。面试会话表与完整回放按计划在阶段 3 实现。
+## 当前阶段（阶段 3）交付范围
+
+- 数据库迁移 `0003_interview`：新增 `interview_sessions`（组卷快照 `question_plan`、当前题号、降级事件）、`interview_turns`（主问题/追问、回答文本、用时、超时标记、决策记录）与 `audit_logs`
+- 建场组卷：`POST /api/v1/sessions`
+  - 按技能树权重加权抽样，四类题按岗位 `category_ratios`（默认技术 40% / 项目 30% / 场景 20% / 行为 10%）用最大余数法分配
+  - 难度档位 `easy/medium/hard` 映射目标难度 2/3/4，优先选取目标 ±1 的题目，某类别不足时在本类别内回退
+  - 支持岗位、题量（1–12，默认 6）、整场时长（秒，默认取岗位模板 25 分钟）、面试官风格（温和/专业/严格）；阶段 3 仅支持文字模式，语音模式返回 400
+- 文字作答与追问：`POST /sessions/{id}/answer` → `POST /sessions/{id}/next`
+  - 单题计时 = `ceil(整场时长 / 题量)`，超时仅记录 `is_timeout` 标记，不丢弃回答；整场超时后下一次决策自动结束
+  - 追问判定结合参考要点覆盖启发式、RAG 检索片段与 DeepSeek（配置 Key 时）；规则：覆盖率 < 60% 或出现可深挖关键词即追问，单题最多 2 次
+  - 未配置 `DEEPSEEK_API_KEY` 或调用失败时，显式记录降级事件（会话 `degraded_events` 与前端提示），使用模板开场/过渡语和追问提示，不伪装为 LLM 输出
+  - 每次决策写入 `audit_logs`（含原因、覆盖率、命中/缺失要点、来源、`retrieved_chunk_ids`）
+- 断点续面：`GET /api/v1/sessions/{id}` 返回当前待答题、剩余时间与进度；刷新或重新进入后恢复到当前题
+- 结束与回放：`POST /api/v1/sessions/{id}/finish`、`GET /api/v1/sessions/{id}/replay`；回放包含完整问答流水、追问标记、用时、超时标记与决策依据
+- 个人中心：`GET /api/v1/me/sessions` 查询真实面试记录
+- 前端：`/interview` 面试配置与最近场次、`/interview/{id}` 答题/计时/降级提示/断点恢复、`/interview/{id}/replay` 文字回放
+
+本阶段**不包含**：录音、ASR、表达特征、评分与报告、闭环反馈、管理后台审计页面。录音与评分按计划在阶段 4–5 接入。
+
+## 核心接口
+
+### 模拟面试（阶段 3，登录后访问且仅本人）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/v1/sessions` | 建场并组卷，body：`{position_id, difficulty, question_count, duration_limit?, interviewer_style, mode}`；返回首题与开场白 |
+| GET | `/api/v1/sessions/{id}` | 会话详情与当前待答题（断点续面） |
+| POST | `/api/v1/sessions/{id}/answer` | 提交文字回答，body：`{answer_text}`；返回用时与超时标记 |
+| POST | `/api/v1/sessions/{id}/next` | 追问 / 换题 / 结束决策，返回 `decision` 与更新后的会话 |
+| POST | `/api/v1/sessions/{id}/finish` | 主动结束面试（幂等） |
+| GET | `/api/v1/sessions/{id}/replay` | 文字回放（教师 403，非本人 403） |
+| GET | `/api/v1/me/sessions` | 本人面试列表 |
 
 ## 核心接口
 
@@ -151,6 +183,34 @@ curl -sS -X POST http://localhost:8100/api/v1/admin/questions/import \
   --data-binary @backend/templates/questions_import.csv
 ```
 
+创建一场 6 题文字模拟面试并提交一次回答：
+
+```bash
+TOKEN=$(curl -sS -X POST http://localhost:8100/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"account":"student@example.com","password":"Student@123"}' | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+SESSION=$(curl -sS -X POST http://localhost:8100/api/v1/sessions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"position_id":1,"difficulty":"medium","question_count":6,"duration_limit":1500,"interviewer_style":"专业","mode":"text"}')
+echo "$SESSION" | python -c "import sys,json;d=json.load(sys.stdin);print('session_id=',d['id'],'turn_id=',d['current_turn']['id'])"
+```
+
+验证 SQL（题目计划、追问次数、审计日志示例）：
+
+```bash
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT id, jsonb_array_length(question_plan) AS plan_count, status FROM interview_sessions ORDER BY id DESC LIMIT 5;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT session_id, question_index, count(*) FILTER (WHERE is_followup) AS followups FROM interview_turns GROUP BY session_id, question_index ORDER BY session_id DESC, question_index LIMIT 12;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, count(*) FROM audit_logs GROUP BY action ORDER BY action;"
+```
+
+## LLM 与降级模式
+
+- 配置 `DEEPSEEK_API_KEY`（真实 Key 只放本地 `.env`）后，开场/过渡语与追问决策调用 DeepSeek OpenAI 兼容接口，要求返回严格 JSON；
+- 未配置 Key（占位符或空）或请求失败时，自动使用模板开场/过渡语和基于参考要点覆盖率的规则追问，并在会话 `degraded_events`、回放页与前端答题页明确提示“当前处于降级模式”；
+- 追问判定规则：参考要点覆盖率 < 60% 或回答出现可深挖关键词 → 追问；单题最多 2 次；RAG 检索片段随判定结果写入 `audit_logs.retrieved_chunk_ids`；
+- 阶段 3 验收环境未提供真实 DeepSeek Key，因此完整流程以规则降级模式验证；LLM 调用代码路径已按 OpenAI 兼容协议实现，后续配置 Key 即可启用。
+
 ## Embedding 配置
 
 | `EMBEDDING_MODE` | 说明 |
@@ -172,7 +232,8 @@ mock-interview-system/
 │   │   ├── script.py.mako
 │   │   └── versions/
 │   │       ├── 0001_create_users.py
-│   │       └── 0002_catalog_knowledge.py
+│   │       ├── 0002_catalog_knowledge.py
+│   │       └── 0003_interview.py     # 会话、问答流水、审计日志
 │   ├── app/
 │   │   ├── main.py
 │   │   ├── api/
@@ -185,7 +246,7 @@ mock-interview-system/
 │   │   │   ├── me.py
 │   │   │   ├── positions.py          # 岗位/技能树/能力模型读取
 │   │   │   ├── router.py
-│   │   │   ├── sessions.py
+│   │   │   ├── sessions.py           # 建场、作答、追问决策、结束与回放
 │   │   │   ├── teacher.py
 │   │   │   └── users.py
 │   │   ├── core/
@@ -196,7 +257,8 @@ mock-interview-system/
 │   │   ├── schemas/
 │   │   │   ├── auth.py
 │   │   │   ├── catalog.py
-│   │   │   └── common.py
+│   │   │   ├── common.py
+│   │   │   └── interview.py          # 会话/作答/决策/回放模型
 │   │   ├── seed_data/
 │   │   │   ├── java_catalog.py / java_questions.py / java_knowledge.py
 │   │   │   ├── frontend_catalog.py / frontend_questions.py / frontend_knowledge.py
@@ -205,7 +267,10 @@ mock-interview-system/
 │   │   │   ├── catalog_import.py     # CSV 解析与技能路径解析
 │   │   │   ├── chunking.py           # 300-600 字切分、50 字重叠
 │   │   │   ├── embedding.py          # BGE-M3 / OpenAI / hash
-│   │   │   └── knowledge.py          # 入库与余弦检索
+│   │   │   ├── knowledge.py          # 入库与余弦检索
+│   │   │   ├── llm.py                # DeepSeek OpenAI 兼容客户端
+│   │   │   ├── followup.py           # 要点覆盖启发式与追问提示
+│   │   │   └── interview.py          # 组卷、状态机、计时、回放
 │   │   └── scripts/
 │   │       ├── seed_users.py
 │   │       └── seed_catalog.py
@@ -222,6 +287,11 @@ mock-interview-system/
 │   │   ├── register/page.tsx
 │   │   ├── me/page.tsx
 │   │   ├── positions/page.tsx        # 岗位库、技能树、能力模型、知识检索
+│   │   ├── interview/
+│   │   │   ├── page.tsx              # 面试配置与最近场次
+│   │   │   └── [id]/
+│   │   │       ├── page.tsx          # 答题、计时、追问、断点续面
+│   │   │       └── replay/page.tsx   # 文字回放
 │   │   ├── page.tsx
 │   │   ├── layout.tsx
 │   │   ├── globals.css
@@ -268,7 +338,12 @@ mock-interview-system/
 | `EMBEDDING_DIM` | `1024` | 向量维度，需与模型输出一致 |
 | `EMBEDDING_TIMEOUT_SECONDS` | `180` | 单次 Embedding 请求超时 |
 | `KNOWLEDGE_CHUNK_SIZE` / `OVERLAP` / `MIN_SIZE` | `450` / `50` / `310` | 知识切片目标长度、重叠与最小长度（上限 600） |
-| `DEEPSEEK_*`、`ASR_API_KEY` | 占位符 | 后续阶段接入模型与语音服务时使用 |
+| `DEEPSEEK_API_KEY` | 占位符 | DeepSeek API Key；空或占位符时显式启用规则降级 |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容接口地址 |
+| `DEEPSEEK_MODEL` | `deepseek-chat` | 对话模型名 |
+| `DEEPSEEK_TIMEOUT_SECONDS` | `30` | LLM 请求超时（秒） |
+| `DEEPSEEK_TEMPERATURE` | `0.1` | 追问/过渡语生成温度 |
+| `ASR_API_KEY` | 占位符 | 阶段 4 接入语音识别时使用 |
 
 所有密钥只放在本地 `.env`，仓库只保留 `.env.example`。
 
@@ -303,6 +378,7 @@ npm run dev
 - 密码仅保存 bcrypt 加盐哈希（`$2b$12$...`），接口响应不返回 `password_hash`
 - JWT 仅包含 `sub`、`role`、`iat`、`exp`，服务端每次请求按用户 ID 回查数据库角色
 - 公开注册固定创建学生角色，客户端无法提交 `role` 提权
-- 教师只能访问本班聚合数据；个人资料与音频访问均执行归属/角色校验
+- 教师只能访问本班聚合数据；个人资料、面试会话与回放均执行归属校验，教师访问学生面试/回放返回 403
 - 管理端 CRUD/导入全部要求 admin 角色，批量导入先全量校验再写入，避免部分成功
+- 面试决策与原因写入 `audit_logs`，包含覆盖率、要点命中/缺失、来源与检索片段 ID，不记录明文密码
 - 演示账号密码仅用于本地验收，部署前必须关闭种子并修改
