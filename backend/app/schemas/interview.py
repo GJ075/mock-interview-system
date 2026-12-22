@@ -72,6 +72,12 @@ class SessionDetailOut(BaseModel):
     followup_count: int
     degraded_events: list[DegradedEventOut] = Field(default_factory=list)
     current_turn: CurrentTurnOut | None = None
+    # 组卷配比明示：实际题量、目标比例（tech/project/scenario/behavior=40/30/20/10）、
+    # 实际占比与目标的偏差（百分点）及一句话说明，题库不足导致偏离时不静默。
+    category_counts: dict[str, int] = Field(default_factory=dict)
+    category_target_ratios: dict[str, float] = Field(default_factory=dict)
+    ratio_deviation: dict[str, float] = Field(default_factory=dict)
+    ratio_deviation_note: str = ""
 
 
 class AnswerRequest(BaseModel):
@@ -144,6 +150,8 @@ class DecisionOut(BaseModel):
     deep_keyword: bool = False
     retrieved_chunk_ids: list[int] = Field(default_factory=list)
     source: str
+    # 追问决策来源：llm（LLM should_followup 生效）/ fallback_rule / rule_cap 等
+    decision_source: str = ""
     followup_count: int = 0
     question_index: int = 0
 
@@ -151,6 +159,16 @@ class DecisionOut(BaseModel):
 class NextOut(BaseModel):
     decision: DecisionOut
     session: SessionDetailOut
+
+
+class ReplayEvaluationOut(BaseModel):
+    dimension: str
+    score: float
+    evidence: str
+
+
+class AudioDeleteOut(BaseModel):
+    deleted: bool
 
 
 class ReplayTurnOut(BaseModel):
@@ -170,6 +188,9 @@ class ReplayTurnOut(BaseModel):
     asr_raw_text: str | None = None
     asr_confidence: float | None = None
     speech_features: dict | None = None
+    # 逐题得分：该轮全部维度评估 + 内容维均值总分（未评估时为空/None）
+    evaluations: list[ReplayEvaluationOut] = Field(default_factory=list)
+    total_score: float | None = None
 
 
 class ReplayOut(BaseModel):

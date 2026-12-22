@@ -56,7 +56,7 @@ DIMENSION_GUIDES = {
         ],
     },
 }
-CONTENT_PROMPT_VERSION = "content-score-v1"
+CONTENT_PROMPT_VERSION = "content-score-v2"
 RULE_CONTENT_PROMPT_VERSION = "rule-content-v1"
 RULE_CONTENT_MODEL = "rule-fallback-v1"
 EXPRESSION_MODEL = "rule-expression-v1"
@@ -123,7 +123,8 @@ ROLE_KEYWORDS = (
 
 @dataclass
 class DimensionScoreResult:
-    score: float
+    # None 表示无数据（如缺失语速特征），调用方不得落库为分数、聚合时须跳过
+    score: float | None
     evidence: str
     hit_points: list[str] = field(default_factory=list)
     miss_points: list[str] = field(default_factory=list)
@@ -338,6 +339,14 @@ async def score_content_dimension(
             f"BARS 锚点（1/3/5 档）：1档={anchors.get('1', '')}；3档={anchors.get('3', '')}；5档={anchors.get('5', '')}\n"
             "评分要求：\n"
             "1. 分数范围 0-100，参照 BARS 锚点独立评分；回答没有依据的内容不得给高分。\n"
+            "语义判断原则（口语化回答同样适用）：\n"
+            "- 按语义覆盖判定：同义表达、口语化说法、举例说明只要讲清同一要点即算覆盖，"
+            "不得因未使用参考要点原词或专业术语而判未覆盖。\n"
+            "- 术语准确性只影响知识深度档位，不作为技术正确性的门槛；用大白话讲对原理，正确性照样给分。\n"
+            "- 流利但内容错误、答非所问或结论与事实相反，必须低分，表达流畅不能抵消内容错误。\n"
+            "- 语音转写可能有同音错字：疑似 ASR 同音/近音错字按上下文语义理解，不扣正确性，"
+            "但须在 evidence 中标注“疑似ASR同音错字”。\n"
+            "- 堆砌关键词/术语但无因果链与展开，逻辑严谨性与知识深度低分，不得按命中词数给分。\n"
             "2. evidence 必须用引号引用考生回答中的原文连续片段（不得改写或编造），并说明命中/未命中的参考要点或检索片段编号。\n"
             "3. 只输出 JSON，不要输出解释性前后缀，字段为："
             '{"score":0-100,"evidence":"...","hit_points":["..."],"miss_points":["..."]}'
@@ -436,21 +445,72 @@ def _as_number(features: dict, key: str) -> float | None:
     return float(value)
 
 
+def _segment_rate_cv(features: dict) -> float | None:
+    """语速稳定性变异系数：优先用 speech_features 预计算值，
+    否则由 asr_segments 分段现场真算；数据不足返回 None（无数据）。"""
+    cv = _as_number(features, "segment_rate_cv")
+    if cv is not None:
+        return max(0.0, cv)
+    segments = features.get("asr_segments")
+    if not isinstance(segments, list):
+        return None
+    rates: list[float] = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        try:
+            duration = float(segment.get("end") or 0.0) - float(segment.get("start") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        chars = len(re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]+", str(segment.get("text") or "")))
+        if duration < 0.3 or chars <= 0:
+            continue
+        rates.append(chars / duration * 60.0)
+    if len(rates) < 2:
+        return None
+    mean = sum(rates) / len(rates)
+    if mean <= 0:
+        return None
+    variance = sum((rate - mean) ** 2 for rate in rates) / len(rates)
+    return variance ** 0.5 / mean
+
+
+def _no_data_result(dimension: str, evidence: str, reason: str) -> DimensionScoreResult:
+    return DimensionScoreResult(
+        score=None,
+        evidence=evidence,
+        hit_points=[],
+        miss_points=[],
+        model_name=EXPRESSION_MODEL,
+        prompt_version=EXPRESSION_PROMPT_VERSION,
+        temperature=0.0,
+        source="rule_expression",
+        degraded_reason=reason,
+    )
+
+
 def score_expression_dimension(dimension: str, features: dict) -> DimensionScoreResult:
     cpm = _as_number(features, "speech_rate_cpm")
     confidence = _as_number(features, "asr_confidence")
-    filler_ratio = max(0.0, _as_number(features, "filler_ratio") or 0.0)
+    filler_ratio_raw = _as_number(features, "filler_ratio")
+    filler_ratio = max(0.0, filler_ratio_raw or 0.0)
     filler_count = int(_as_number(features, "filler_count") or 0)
     filler_words = features.get("filler_words") or {}
-    pause_count = int(_as_number(features, "pause_count") or 0)
-    silence_ratio = max(0.0, min(1.0, _as_number(features, "silence_ratio") or 0.0))
+    pause_count_raw = _as_number(features, "pause_count")
+    pause_count = int(pause_count_raw or 0)
+    silence_ratio_raw = _as_number(features, "silence_ratio")
+    silence_ratio = max(0.0, min(1.0, silence_ratio_raw or 0.0))
     duration = _as_number(features, "duration_sec")
 
     if dimension == "语速":
         if cpm is None:
-            score = 60.0
-            note = "缺失语速特征，按中性偏低分处理"
-        elif cpm < 120:
+            # 缺失语速特征：返回无数据标记，绝不硬编码中性分冒充实测
+            return _no_data_result(
+                dimension,
+                "原始特征：语速缺失（无语音时长/转写字数可算），语速维度无数据，不计分。",
+                "missing_speech_rate",
+            )
+        if cpm < 120:
             score = clamp_score(max(20.0, 100.0 - (120.0 - cpm) * 0.75))
             note = "低于参考区间，语速偏慢"
         elif cpm > 220:
@@ -460,41 +520,75 @@ def score_expression_dimension(dimension: str, features: dict) -> DimensionScore
             score = 100.0
             note = "处于参考区间"
         evidence = (
-            f"原始特征：语速 {f'{cpm:.1f}' if cpm is not None else '缺失'} 字/分钟"
-            f"（参考区间 120–220），回答时长 {f'{duration:.1f}' if duration is not None else '—'} 秒；"
+            f"原始特征：语速 {cpm:.1f} 字/分钟（参考区间 120–220），"
+            f"回答时长 {f'{duration:.1f}' if duration is not None else '—'} 秒；"
             f"{note}，映射为语速维度 {score:.1f} 分。"
         )
     elif dimension == "清晰度":
-        if confidence is None:
-            confidence_component = 0.7
-            confidence_note = "ASR 置信度缺失，按中性值 70% 计"
+        if confidence is None and filler_ratio_raw is None:
+            return _no_data_result(
+                dimension,
+                "原始特征：ASR 置信度与填充词比例均缺失，清晰度维度无数据，不计分。",
+                "missing_clarity_features",
+            )
+        components: list[tuple[float, float]] = []  # (权重, 0-100 分)
+        notes: list[str] = []
+        if confidence is not None:
+            components.append((0.65, 100.0 * max(0.0, min(1.0, confidence))))
+            notes.append(f"ASR 置信度 {confidence * 100:.1f}%")
         else:
-            confidence_component = max(0.0, min(1.0, confidence))
-            confidence_note = f"ASR 置信度 {confidence * 100:.1f}%"
-        fluency = max(0.0, 1.0 - min(1.0, filler_ratio * 6.0))
-        score = clamp_score(100.0 * (0.65 * confidence_component + 0.35 * fluency))
-        words_text = "、".join(f"{key}×{value}" for key, value in filler_words.items()) or "无"
+            notes.append("ASR 置信度缺失，该分量不计入（权重重归一）")
+        if filler_ratio_raw is not None:
+            fluency = max(0.0, 1.0 - min(1.0, filler_ratio * 6.0))
+            components.append((0.35, 100.0 * fluency))
+            words_text = "、".join(f"{key}×{value}" for key, value in filler_words.items()) or "无"
+            notes.append(f"填充词 {filler_count} 次（比例 {filler_ratio * 100:.1f}%，命中词：{words_text}）")
+        total_weight = sum(weight for weight, _ in components)
+        score = clamp_score(sum(weight * value for weight, value in components) / total_weight)
         evidence = (
-            f"原始特征：{confidence_note}；填充词 {filler_count} 次（比例 {filler_ratio * 100:.1f}%，"
-            f"命中词：{words_text}）；按置信度 65% 与低填充流畅度 35% 映射为清晰度维度 {score:.1f} 分。"
+            "原始特征：" + "；".join(notes)
+            + f"；按置信度 65% 与低填充流畅度 35%（缺失分量重归一）映射为清晰度维度 {score:.1f} 分。"
         )
     else:
-        pause_penalty = min(35.0, pause_count * 7.0)
-        silence_penalty = min(25.0, silence_ratio * 60.0)
-        if cpm is None:
-            rate_penalty = 5.0
-        elif cpm < 120:
-            rate_penalty = min(20.0, (120.0 - cpm) * 0.2)
-        elif cpm > 220:
-            rate_penalty = min(20.0, (cpm - 220.0) * 0.2)
+        # 自信度真算（行为指标推断，非心理测量）：四分量加权，缺失分量剔除并重归一，
+        # 不设硬编码上限（如旧版 95 起扣），满分须各分量同时达标。
+        components = []
+        notes = []
+        if pause_count_raw is not None and duration and duration > 0:
+            pauses_per_min = pause_count / (duration / 60.0)
+            # 每分钟停顿 <=2 次不扣分，超出后每多 1 次/分钟扣 8 分
+            pause_score = max(0.0, 100.0 - max(0.0, pauses_per_min - 2.0) * 8.0)
+            components.append((0.30, pause_score))
+            notes.append(f"停顿 {pause_count} 次（{pauses_per_min:.1f} 次/分钟，分量 {pause_score:.1f}）")
+        if silence_ratio_raw is not None:
+            silence_score = max(0.0, 100.0 - silence_ratio * 160.0)
+            components.append((0.25, silence_score))
+            notes.append(f"静默率 {silence_ratio * 100:.1f}%（分量 {silence_score:.1f}）")
+        if filler_ratio_raw is not None:
+            filler_score = 100.0 * max(0.0, 1.0 - min(1.0, filler_ratio * 8.0))
+            components.append((0.20, filler_score))
+            notes.append(f"填充词比例 {filler_ratio * 100:.1f}%（分量 {filler_score:.1f}）")
+        cv = _segment_rate_cv(features)
+        if cv is not None:
+            # 分段语速变异系数：0 为极稳，>=1 视为极不稳定
+            stability_score = 100.0 * max(0.0, 1.0 - min(1.0, cv))
+            components.append((0.25, stability_score))
+            notes.append(f"分段语速变异系数 {cv:.2f}（稳定性分量 {stability_score:.1f}）")
         else:
-            rate_penalty = 0.0
-        score = clamp_score(95.0 - pause_penalty - silence_penalty - rate_penalty)
+            notes.append("无 ASR 分段数据，语速稳定性分量不计入（权重重归一）")
+        if not components:
+            return _no_data_result(
+                dimension,
+                "原始特征：停顿/静默/填充词/分段语速均缺失，自信度维度无数据，不计分。",
+                "missing_confidence_features",
+            )
+        total_weight = sum(weight for weight, _ in components)
+        score = clamp_score(sum(weight * value for weight, value in components) / total_weight)
         evidence = (
-            f"原始特征：停顿 {pause_count} 次，静默率 {silence_ratio * 100:.1f}%，"
-            f"语速 {f'{cpm:.1f}' if cpm is not None else '缺失'} 字/分钟；"
-            f"按停顿、静默与语速偏离扣分（95-{pause_penalty:.1f}-{silence_penalty:.1f}-{rate_penalty:.1f}）"
-            f"映射为自信度维度 {score:.1f} 分。声明：自信度为行为指标推断，非心理测量。"
+            "原始特征：" + "；".join(notes)
+            + "；按停顿率 30%、静默率 25%、填充词 20%、语速稳定性 25% 加权"
+            f"（缺失分量重归一）映射为自信度维度 {score:.1f} 分。"
+            "声明：自信度为行为指标推断，非心理测量。"
         )
 
     return DimensionScoreResult(

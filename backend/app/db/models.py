@@ -279,6 +279,14 @@ class InterviewSession(Base):
     current_question_index: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # 断点续面/离线暂停计时：last_active_at 为最近一次有效活动时间，
+    # paused_seconds 为已确认扣除的离线时长（秒），elapsed 计算时一并扣除。
+    last_active_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    paused_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     opening_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     degraded_events: Mapped[list[dict]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
@@ -326,6 +334,15 @@ class InterviewTurn(Base):
     )
     consent_audio: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # 录音授权落库：授权时刻与授权文本版本，便于事后审计/撤回核查。
+    consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # ASR 分段结果 [{start,end,text}]，用于语速稳定性等表达特征真算。
+    asr_segments: Mapped[list[dict]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
     is_timeout: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")

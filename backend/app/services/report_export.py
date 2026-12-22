@@ -108,15 +108,19 @@ def render_markdown(report: ReportOut) -> str:
     lines.append("| --- | --- | --- | --- |")
     for dimension in CONTENT_ORDER:
         lines.append(
-            f"| {dimension} | {float(content.get(dimension, 0)):.1f} | "
+            f"| {dimension} | {float(content.get(dimension) or 0):.1f} | "
             f"{float(weights.get(dimension, 0)) * 100:.0f}% | {percentages[dimension]:.1f}% |"
         )
     if expression_available:
         for dimension in EXPRESSION_ORDER:
-            lines.append(
-                f"| {dimension} | {float(expression.get(dimension, 0)):.1f} | "
-                f"{float(weights.get(dimension, 0)) * 100:.0f}% | {percentages[dimension]:.1f}% |"
-            )
+            value = expression.get(dimension)
+            if value is None:
+                lines.append(f"| {dimension} | 无语音数据 | {float(weights.get(dimension, 0)) * 100:.0f}% | — |")
+            else:
+                lines.append(
+                    f"| {dimension} | {float(value):.1f} | "
+                    f"{float(weights.get(dimension, 0)) * 100:.0f}% | {percentages[dimension]:.1f}% |"
+                )
     else:
         for dimension in EXPRESSION_ORDER:
             lines.append(f"| {dimension} | 无语音数据 | {float(weights.get(dimension, 0)) * 100:.0f}% | — |")

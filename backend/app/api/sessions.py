@@ -15,6 +15,7 @@ from app.schemas.interview import (
     ASRCorrectionRequest,
     AnswerOut,
     AnswerRequest,
+    AudioDeleteOut,
     NextOut,
     ReplayOut,
     SessionCreateRequest,
@@ -119,6 +120,20 @@ async def get_turn_audio(
             "Content-Disposition": f'inline; filename="turn-{turn_id}.audio"',
             "Cache-Control": "private, no-store",
         },
+    )
+
+
+@router.delete(
+    "/{session_id}/turns/{turn_id}/audio", response_model=AudioDeleteOut
+)
+async def delete_turn_audio(
+    session_id: int = Path(ge=1),
+    turn_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AudioDeleteOut:
+    return await interview_service.delete_turn_audio(
+        db, session_id, turn_id, current_user
     )
 
 

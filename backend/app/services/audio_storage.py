@@ -1,5 +1,3 @@
-import base64
-import hashlib
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -15,15 +13,19 @@ class AudioStorageError(RuntimeError):
 
 def _fernet() -> Fernet:
     configured = settings.audio_encryption_key.strip()
-    if configured and not configured.lower().startswith("replace-with"):
-        try:
-            return Fernet(configured.encode("utf-8"))
-        except (ValueError, TypeError):
-            raise AudioStorageError("AUDIO_ENCRYPTION_KEY 不是有效的 Fernet 密钥") from None
-    derived = base64.urlsafe_b64encode(
-        hashlib.sha256(settings.jwt_secret.encode("utf-8")).digest()
-    )
-    return Fernet(derived)
+    # 不再由 JWT_SECRET 派生：两把密钥职责分离，JWT 泄露不应连带录音可解密。
+    # 未配置独立密钥时明确报错，由调用方降级（保留转写文本、不落盘录音）并标注。
+    if not configured or configured.lower().startswith("replace-with"):
+        raise AudioStorageError(
+            "AUDIO_ENCRYPTION_KEY 未配置，语音加密存储已禁用；"
+            "请生成独立 Fernet 密钥后写入 .env"
+            "（python -c \"from cryptography.fernet import Fernet; "
+            "print(Fernet.generate_key().decode())\"）"
+        )
+    try:
+        return Fernet(configured.encode("utf-8"))
+    except (ValueError, TypeError):
+        raise AudioStorageError("AUDIO_ENCRYPTION_KEY 不是有效的 Fernet 密钥") from None
 
 
 def _storage_dir() -> Path:

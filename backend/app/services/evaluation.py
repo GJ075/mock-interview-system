@@ -109,6 +109,29 @@ def _weighted_average(
     return round(numerator / denominator, 1)
 
 
+def _turn_weight(turn: InterviewTurn) -> float:
+    """聚合权重：主问题 1.0，追问轮 0.5（追问是对同一题的补充，不与主问题等权）。"""
+    return 0.5 if turn.is_followup else 1.0
+
+
+def _weighted_mean(pairs: list[tuple[float, float]]) -> float | None:
+    """[(score, weight)] 加权均值；无数据返回 None。"""
+    total_weight = sum(weight for _score, weight in pairs)
+    if not pairs or total_weight <= 0:
+        return None
+    return round(sum(score * weight for score, weight in pairs) / total_weight, 1)
+
+
+def _has_voice_data(turn: InterviewTurn) -> bool:
+    """该轮是否有真实语音数据（特征里有语速/时长/ASR 置信度，或有分段）。"""
+    features = turn.speech_features if isinstance(turn.speech_features, dict) else {}
+    for key in ("speech_rate_cpm", "duration_sec", "asr_confidence"):
+        value = features.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return True
+    return bool(getattr(turn, "asr_segments", None))
+
+
 def _plan_item(session: InterviewSession, turn: InterviewTurn) -> dict:
     plan = session.question_plan or []
     if 0 <= turn.question_index < len(plan) and isinstance(plan[turn.question_index], dict):
@@ -420,10 +443,16 @@ async def evaluate_session(
                 )
             )
 
-        features = turn.speech_features if isinstance(turn.speech_features, dict) else None
-        if features:
+        # 只对有语音数据的 turn 算表达分；文字轮不产生表达评估行
+        if _has_voice_data(turn):
+            features = dict(turn.speech_features) if isinstance(turn.speech_features, dict) else {}
+            if getattr(turn, "asr_segments", None):
+                features.setdefault("asr_segments", turn.asr_segments)
             for dimension in EXPRESSION_DIMENSIONS:
                 result = score_expression_dimension(dimension, features)
+                if result.score is None:
+                    # 无数据维度（如缺失语速）不落库、不参与聚合，绝不硬编码分
+                    continue
                 results[dimension] = result
                 eval_objects.append(
                     Evaluation(
@@ -441,23 +470,35 @@ async def evaluate_session(
 
     content_dim_scores: dict[str, float] = {}
     for dimension in CONTENT_DIMENSIONS:
-        values = [
-            turn_results[turn.id][dimension].score
+        pairs = [
+            (float(turn_results[turn.id][dimension].score), _turn_weight(turn))
             for turn in scored_turns
             if dimension in turn_results[turn.id]
+            and turn_results[turn.id][dimension].score is not None
         ]
-        content_dim_scores[dimension] = round(sum(values) / len(values), 1) if values else 0.0
+        content_dim_scores[dimension] = _weighted_mean(pairs) or 0.0
 
-    voice_turns = [
-        turn
-        for turn in scored_turns
-        if all(dimension in turn_results[turn.id] for dimension in EXPRESSION_DIMENSIONS)
-    ]
-    expression_dim_scores: dict[str, float] = {}
-    if voice_turns:
-        for dimension in EXPRESSION_DIMENSIONS:
-            values = [turn_results[turn.id][dimension].score for turn in voice_turns]
-            expression_dim_scores[dimension] = round(sum(values) / len(values), 1)
+    voice_turns = [turn for turn in scored_turns if _has_voice_data(turn)]
+    expression_basis = {
+        "voice_turns": len(voice_turns),
+        "total_turns": len(scored_turns),
+        "label": f"{len(voice_turns)}/{len(scored_turns)}",
+    }
+    # 逐维加权聚合；某维无任何语音数据时标 None（无数据），不填硬编码分
+    expression_dim_scores_nullable: dict[str, float | None] = {}
+    for dimension in EXPRESSION_DIMENSIONS:
+        pairs = [
+            (float(turn_results[turn.id][dimension].score), _turn_weight(turn))
+            for turn in voice_turns
+            if dimension in turn_results[turn.id]
+            and turn_results[turn.id][dimension].score is not None
+        ]
+        expression_dim_scores_nullable[dimension] = _weighted_mean(pairs)
+    expression_dim_scores: dict[str, float] = {
+        dimension: score
+        for dimension, score in expression_dim_scores_nullable.items()
+        if score is not None
+    }
 
     content_score = _weighted_average(content_dim_scores, weights, CONTENT_DIMENSIONS) or 0.0
     expression_score = (
@@ -471,11 +512,15 @@ async def evaluate_session(
     expression_available = bool(expression_dim_scores)
     if expression_available:
         expression_note = (
-            f"基于 {len(voice_turns)} 轮语音作答的原始特征映射；自信度为行为指标推断，非心理测量；"
+            f"表达分基于 {len(voice_turns)}/{len(scored_turns)} 轮语音作答的原始特征映射"
+            "（仅语音轮计入，追问轮权重 0.5）；自信度为行为指标推断，非心理测量；"
             "原始特征值见逐轮记录。"
         )
     else:
-        expression_note = "无语音数据（文字作答不计算表达 3 维），总分按内容 100% 归一。"
+        expression_note = (
+            f"无语音数据（0/{len(scored_turns)} 轮，文字作答不计算表达 3 维，表达维标无数据），"
+            "总分按内容 100% 归一。"
+        )
 
     content_models = sorted(
         {
@@ -486,7 +531,9 @@ async def evaluate_session(
     )
     dimension_scores_payload = {
         "content": content_dim_scores,
-        "expression": expression_dim_scores,
+        "expression": expression_dim_scores_nullable,
+        "expression_basis": expression_basis,
+        "turn_weighting": {"main": 1.0, "followup": 0.5},
         "content_score": content_score,
         "expression_score": expression_score,
         "total_score": total_score,
@@ -626,6 +673,7 @@ async def evaluate_session(
             "feedback_degraded_reason": feedback_generation.degraded_reason,
             "rag_available": rag_available,
             "expression_available": expression_available,
+            "expression_basis": expression_basis,
             "peer_sample_size": peer_snapshot.get("sample_size", 0),
             "degraded_events": list(session.degraded_events or []),
         },
@@ -633,6 +681,42 @@ async def evaluate_session(
     await db.commit()
     await db.refresh(report)
     return await get_report(db, session.id, user)
+
+
+async def reevaluate_session(
+    db: AsyncSession, session_id: int, user: User
+) -> ReportOut:
+    """报告可重评：删旧 evaluations/report 后复用 evaluate_session 重跑。"""
+    session = await _get_owned_session(db, session_id, user)
+    if session.status not in {"completed", "evaluated"}:
+        raise AppError("SESSION_NOT_COMPLETED", "请先完成面试再生成评估报告", 409)
+    turns = list(
+        (
+            await db.scalars(
+                select(InterviewTurn).where(InterviewTurn.session_id == session.id)
+            )
+        ).all()
+    )
+    # 先确认有可评分回答，避免删掉旧报告后重评失败、无报告可用
+    if not any(
+        turn.status in {"answered", "scored"} and (turn.answer_text or "").strip()
+        for turn in turns
+    ):
+        raise AppError("NO_ANSWERS", "本场面试没有可评分的有效回答", 400)
+    turn_ids = [turn.id for turn in turns]
+    if turn_ids:
+        await db.execute(delete(Evaluation).where(Evaluation.turn_id.in_(turn_ids)))
+    await db.execute(delete(Report).where(Report.session_id == session.id))
+    session.status = "completed"
+    session.updated_at = _utcnow()
+    await _audit(
+        db,
+        user.id,
+        "session_reevaluate",
+        {"session_id": session.id, "turn_count": len(turns)},
+    )
+    await db.commit()
+    return await evaluate_session(db, session.id, user)
 
 
 async def get_report(db: AsyncSession, session_id: int, user: User) -> ReportOut:
@@ -749,6 +833,22 @@ async def get_report(db: AsyncSession, session_id: int, user: User) -> ReportOut
         feedback_degraded_reason=feedback_meta.get("degraded_reason")
         or (None if feedback_meta else "legacy_template"),
         peer_avg_snapshot=report.peer_avg_snapshot or {},
+        expression_basis=(
+            (report.dimension_scores or {}).get("expression_basis")
+            or {
+                "voice_turns": int(
+                    (report.dimension_scores or {}).get("voice_turns") or 0
+                ),
+                "total_turns": int(
+                    (report.dimension_scores or {}).get("scored_turns")
+                    or len(turn_outputs)
+                ),
+                "label": (
+                    f"{int((report.dimension_scores or {}).get('voice_turns') or 0)}/"
+                    f"{int((report.dimension_scores or {}).get('scored_turns') or len(turn_outputs))}"
+                ),
+            }
+        ),
         created_at=report.created_at,
         evaluated_at=report.updated_at,
         turns=turn_outputs,

@@ -3,7 +3,7 @@ set -eu
 
 alembic upgrade head
 
-if [ "${SEED_DEMO_ACCOUNTS:-true}" = "true" ]; then
+if [ "${SEED_DEMO_ACCOUNTS:-false}" = "true" ]; then
   python -m app.scripts.seed_users
 fi
 

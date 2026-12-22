@@ -55,6 +55,8 @@ class ReportOut(BaseModel):
     feedback_prompt_version: str | None = None
     feedback_degraded_reason: str | None = None
     peer_avg_snapshot: dict
+    # 表达分依据：{voice_turns, total_turns, label}，无语音时表达维为 null 而非硬编码分
+    expression_basis: dict = Field(default_factory=dict)
     created_at: datetime
     evaluated_at: datetime | None = None
     turns: list[TurnEvaluationOut] = Field(default_factory=list)

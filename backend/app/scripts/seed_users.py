@@ -2,6 +2,7 @@ import asyncio
 
 from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.core.security import hash_password
 from app.db.models import User
 from app.db.session import AsyncSessionLocal
@@ -47,6 +48,10 @@ DEMO_USERS = [
 
 
 async def seed_users() -> None:
+    # 演示账号口令是公开已知值，仅在显式开启时创建，默认绝不落库。
+    if not settings.seed_demo_accounts:
+        print("SEED_DEMO_ACCOUNTS 未开启（默认 false），跳过演示账号创建")
+        return
     created = 0
     updated = 0
 

@@ -100,6 +100,48 @@ def analyze_wav(wav_path: str) -> AudioStats:
     )
 
 
+def segment_rate_stats(segments: list[dict] | None) -> dict:
+    """由 ASR 分段 [{start,end,text}] 真算分段语速及稳定性。
+
+    每段语速 = 该段字数 / 段时长 * 60（字/分钟），过短分段（<0.3s）噪声大予以剔除；
+    稳定性用变异系数 cv = 标准差/均值 表示，cv 越小语速越稳。无可用分段时各值为空/None，
+    调用方据此标注无数据，而不是编造稳定性分数。
+    """
+    rates: list[float] = []
+    for segment in segments or []:
+        if not isinstance(segment, dict):
+            continue
+        try:
+            start = float(segment.get("start") or 0.0)
+            end = float(segment.get("end") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        duration = end - start
+        chars = count_spoken_chars(str(segment.get("text") or ""))
+        if duration < 0.3 or chars <= 0:
+            continue
+        rates.append(round(chars / duration * 60.0, 1))
+    if not rates:
+        return {
+            "segment_count": 0,
+            "segment_rates_cpm": [],
+            "segment_rate_mean_cpm": None,
+            "segment_rate_stdev_cpm": None,
+            "segment_rate_cv": None,
+        }
+    mean = sum(rates) / len(rates)
+    variance = sum((rate - mean) ** 2 for rate in rates) / len(rates)
+    stdev = math.sqrt(variance)
+    return {
+        "segment_count": len(rates),
+        "segment_rates_cpm": rates,
+        "segment_rate_mean_cpm": round(mean, 1),
+        "segment_rate_stdev_cpm": round(stdev, 1),
+        # 只有一段时无从谈稳定性，cv 标 None 而非 0（避免误判为极稳）
+        "segment_rate_cv": round(stdev / mean, 4) if len(rates) >= 2 and mean > 0 else None,
+    }
+
+
 def build_speech_features(
     audio_stats: AudioStats,
     transcript: str,
@@ -108,6 +150,7 @@ def build_speech_features(
     asr_model: str,
     *,
     corrected: bool = False,
+    segments: list[dict] | None = None,
 ) -> dict:
     spoken_chars = count_spoken_chars(transcript)
     duration = max(audio_stats.duration_sec, 0.1)
@@ -129,6 +172,7 @@ def build_speech_features(
         "asr_provider": asr_provider,
         "asr_model": asr_model,
         "transcript_corrected": corrected,
+        **segment_rate_stats(segments),
     }
 
 

@@ -1,7 +1,20 @@
+import logging
+import secrets
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+
+# 占位符/弱口令特征：命中即视为未配置，绝不允许以已知值启动。
+_PLACEHOLDER_MARKERS = ("replace-with", "change-me", "changeme", "placeholder", "example")
+_DEV_ENVS = {"development", "dev", "local", "test", "testing"}
+
+
+def _is_placeholder(value: str) -> bool:
+    lowered = value.strip().lower()
+    return not lowered or any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
 
 
 class Settings(BaseSettings):
@@ -11,10 +24,13 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_version: str = "0.9.0"
     cors_origins: str = "http://localhost:3000"
-    database_url: str = (
-        "postgresql+asyncpg://postgres:mock_interview_dev_password@localhost:5433/mock_interview"
-    )
-    jwt_secret: str = Field(default="replace-with-a-long-random-string", min_length=32)
+    # 无默认口令：未配置时仅指向本机无口令连接（trust 认证的本地库）；
+    # 正式部署必须通过 DATABASE_URL 注入含强口令的连接串（docker-compose 由 POSTGRES_PASSWORD 组装）。
+    database_url: str = "postgresql+asyncpg://postgres@localhost:5433/mock_interview"
+    # 无已知默认值：为空/占位符时，开发环境自动生成随机密钥并警告（重启后旧 token 失效），
+    # 非开发环境直接启动报错。生成固定密钥：openssl rand -hex 32
+    jwt_secret: str = ""
+    seed_demo_accounts: bool = False
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = Field(default=1440, ge=1, le=1440)
 
@@ -47,6 +63,26 @@ class Settings(BaseSettings):
     audio_storage_dir: str = "/data/audio"
     audio_encryption_key: str = ""
     audio_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+
+    @model_validator(mode="after")
+    def _validate_secrets(self) -> "Settings":
+        if _is_placeholder(self.database_url):
+            raise ValueError(
+                "DATABASE_URL 未配置或仍为占位符，请在 .env 中填写真实连接串"
+            )
+        if _is_placeholder(self.jwt_secret) or len(self.jwt_secret.strip()) < 32:
+            if self.app_env.strip().lower() in _DEV_ENVS:
+                self.jwt_secret = secrets.token_urlsafe(48)
+                logger.warning(
+                    "JWT_SECRET 未配置或过短，开发环境已自动生成随机密钥；"
+                    "重启后已签发 token 将失效。固定密钥请执行 openssl rand -hex 32 后写入 .env"
+                )
+            else:
+                raise ValueError(
+                    "JWT_SECRET 未配置、为占位符或长度不足 32，拒绝启动；"
+                    "请执行 openssl rand -hex 32 生成后写入环境变量"
+                )
+        return self
 
     @property
     def cors_origins_list(self) -> list[str]:

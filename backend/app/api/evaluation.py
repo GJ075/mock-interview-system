@@ -22,6 +22,15 @@ async def evaluate_session(
     return await evaluation_service.evaluate_session(db, session_id, current_user)
 
 
+@router.post("/{session_id}/reevaluate", response_model=ReportOut)
+async def reevaluate_session(
+    session_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ReportOut:
+    return await evaluation_service.reevaluate_session(db, session_id, current_user)
+
+
 @router.get("/{session_id}/report", response_model=ReportOut)
 async def get_session_report(
     session_id: int = Path(ge=1),

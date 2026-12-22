@@ -111,10 +111,16 @@ class ASRClient:
                 avg_logprob = item.get("avg_logprob")
                 if isinstance(avg_logprob, (int, float)):
                     logprobs.append(float(avg_logprob))
+                def _seg_float(value: object) -> float:
+                    try:
+                        return float(value or 0.0)  # type: ignore[arg-type]
+                    except (TypeError, ValueError):
+                        return 0.0
+
                 segments.append(
                     {
-                        "start": float(item.get("start") or 0.0),
-                        "end": float(item.get("end") or 0.0),
+                        "start": _seg_float(item.get("start")),
+                        "end": _seg_float(item.get("end")),
                         "text": segment_text,
                     }
                 )

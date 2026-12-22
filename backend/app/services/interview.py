@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.errors import AppError
 from app.db.models import (
     AuditLog,
+    Evaluation,
     InterviewSession,
     InterviewTurn,
     Position,
@@ -23,6 +24,7 @@ from app.db.models import (
 from app.schemas.common import SessionListOut, SessionSummary
 from app.schemas.interview import (
     ASRCorrectionOut,
+    AudioDeleteOut,
     ASRCorrectionRequest,
     AnswerOut,
     AnswerRequest,
@@ -30,6 +32,7 @@ from app.schemas.interview import (
     DecisionOut,
     DegradedEventOut,
     NextOut,
+    ReplayEvaluationOut,
     ReplayOut,
     ReplayTurnOut,
     SessionCreateRequest,
@@ -59,6 +62,10 @@ DEFAULT_CATEGORY_RATIOS = {"tech": 0.4, "project": 0.3, "scenario": 0.2, "behavi
 DIFFICULTY_TARGET = {"easy": 2, "medium": 3, "hard": 4}
 DIFFICULTY_LABEL = {"easy": "简单", "medium": "适中", "hard": "困难"}
 MAX_FOLLOWUPS_PER_QUESTION = 2
+# 离线暂停阈值：距最近活动超过该秒数后，超出部分视为离线不计入面试时长
+OFFLINE_PAUSE_THRESHOLD_SECONDS = 300
+# 内容维度（与 scoring_engine.CONTENT_DIMENSIONS 保持一致，回放逐题总分按内容维均值）
+CONTENT_DIMENSIONS = ("技术正确性", "知识深度", "逻辑严谨性", "岗位匹配度")
 _ALLOWED_AUDIO_SUFFIXES = {".webm", ".ogg", ".wav", ".mp3", ".m4a", ".mp4", ".flac"}
 _AUDIO_SUFFIX_MIME = {
     ".webm": "audio/webm",
@@ -76,9 +83,74 @@ def _utcnow() -> datetime:
 
 
 def _session_elapsed(session: InterviewSession, now: datetime) -> int:
-    if session.started_at is None:
+    """面试已用时长（秒）。
+
+    - 未开始（created/无 started_at）不计时；已完成/已评估冻结在 finished_at，不再增长。
+    - 扣除已确认的离线暂停 paused_seconds；进行中且距最近活动
+      （last_active_at，存量数据回退 updated_at）超过阈值的部分实时视为离线扣除，
+      用户回来提交/下一步时由 _touch_session 把这段固化进 paused_seconds，避免时长跳变。
+    - 上限不超过 duration_limit（到限即超时，调用方以 >= 判定）。
+    """
+    if session.started_at is None or session.status == "created":
         return 0
-    return max(0, int((now - session.started_at).total_seconds()))
+    if session.status in {"completed", "evaluated"}:
+        end = session.finished_at or session.updated_at or now
+        raw = (end - session.started_at).total_seconds()
+    else:
+        raw = (now - session.started_at).total_seconds()
+        last_active = session.last_active_at or session.updated_at
+        if last_active is not None:
+            idle = (now - last_active).total_seconds()
+            if idle > OFFLINE_PAUSE_THRESHOLD_SECONDS:
+                raw -= idle - OFFLINE_PAUSE_THRESHOLD_SECONDS
+    raw -= float(session.paused_seconds or 0)
+    return max(0, min(int(raw), int(session.duration_limit)))
+
+
+def _touch_session(session: InterviewSession, now: datetime) -> None:
+    """记录一次有效活动：把超阈值的离线段固化为 paused_seconds 并刷新活动时间。"""
+    if session.status == "in_progress":
+        last_active = session.last_active_at or session.updated_at
+        if last_active is not None:
+            idle = (now - last_active).total_seconds()
+            if idle > OFFLINE_PAUSE_THRESHOLD_SECONDS:
+                session.paused_seconds = int(session.paused_seconds or 0) + int(
+                    idle - OFFLINE_PAUSE_THRESHOLD_SECONDS
+                )
+    session.last_active_at = now
+    session.updated_at = now
+
+
+def _category_ratio_info(plan: list[dict]) -> tuple[dict, dict, dict, str]:
+    """组卷配比明示：实际题量/目标比例/偏差（百分点）/说明。"""
+    counts = {category: 0 for category in CATEGORY_ORDER}
+    for item in plan:
+        category = str(item.get("category") or "") if isinstance(item, dict) else ""
+        if category in counts:
+            counts[category] += 1
+    total = sum(counts.values())
+    targets = dict(DEFAULT_CATEGORY_RATIOS)
+    deviation = {
+        category: round(
+            ((counts[category] / total) if total else 0.0) * 100 - targets[category] * 100, 1
+        )
+        for category in CATEGORY_ORDER
+    }
+    labels = {"tech": "技术", "project": "项目", "scenario": "场景", "behavior": "行为"}
+    actual_text = "/".join(str(counts[c]) for c in CATEGORY_ORDER)
+    note = (
+        f"实际组卷（技术/项目/场景/行为）={actual_text} 题，"
+        "目标配比 40%/30%/20%/10%"
+    )
+    if total and any(abs(value) >= 10 for value in deviation.values()):
+        worst = max(CATEGORY_ORDER, key=lambda c: abs(deviation[c]))
+        note += (
+            f"；{labels[worst]}类偏差 {deviation[worst]:+.1f} 个百分点，"
+            "多因该类题库不足或题量较小时取整所致，已按实际配比明示"
+        )
+    else:
+        note += "，实际配比与目标基本一致（小题量取整偏差除外）"
+    return counts, targets, deviation, note + "。"
 
 
 def _per_question_limit(session: InterviewSession) -> int:
@@ -269,16 +341,24 @@ def _build_detail(
     plan = session.question_plan or []
     elapsed = _session_elapsed(session, now)
     remaining = max(0, session.duration_limit - elapsed)
-    session_timed_out = elapsed > session.duration_limit
+    # elapsed 已封顶 duration_limit，到限即超时
+    session_timed_out = elapsed >= session.duration_limit
     pending_turn: CurrentTurnOut | None = None
 
     if session.status in {"in_progress", "created"} and turns:
         last_turn = turns[-1]
-        if last_turn.status in {"asking", "transcribed"}:
+        # 断点续面：answered（已答未 next）/transcribed（待确认转写）也要返回该 turn
+        # 并带 status，前端据此恢复到“待下一步/待确认”界面，而不是空白或重复答题。
+        if last_turn.status in {"asking", "transcribed", "answered"} and (
+            last_turn.status == "asking" or last_turn.decision is None
+        ):
             plan_item = plan[last_turn.question_index] if last_turn.question_index < len(plan) else {}
             per_question = _per_question_limit(session)
-            elapsed_reference = last_turn.asked_at
-            question_elapsed = max(0, int((now - elapsed_reference).total_seconds()))
+            # 已答轮次的单题用时冻结在 answered_at，离线恢复后不虚增
+            elapsed_reference = last_turn.answered_at or now
+            question_elapsed = max(
+                0, int((elapsed_reference - last_turn.asked_at).total_seconds())
+            )
             followup_number = sum(
                 1
                 for turn in turns
@@ -314,6 +394,7 @@ def _build_detail(
         for event in (session.degraded_events or [])
         if isinstance(event, dict) and {"stage", "reason", "message"} <= set(event)
     ]
+    category_counts, category_targets, ratio_deviation, ratio_note = _category_ratio_info(plan)
     return SessionDetailOut(
         id=session.id,
         user_id=session.user_id,
@@ -343,6 +424,10 @@ def _build_detail(
         followup_count=sum(1 for turn in turns if turn.is_followup),
         degraded_events=degraded_events,
         current_turn=pending_turn,
+        category_counts=category_counts,
+        category_target_ratios=category_targets,
+        ratio_deviation=ratio_deviation,
+        ratio_deviation_note=ratio_note,
     )
 
 
@@ -539,8 +624,11 @@ async def _llm_followup_decision(
     system_prompt = (
         f"你是一名{session.interviewer_style}风格的{position.name}面试官。"
         "请根据题目、参考要点、候选人回答和检索片段判断是否需要追问。"
-        "判断标准：参考要点覆盖率低于60%，或回答中出现值得深挖的关键词时可以追问；"
-        "单题最多追问2次；追问必须聚焦一个具体缺口或回答中的细节，避免重复原题或一次提出多个问题。"
+        "should_followup 由你综合判断并真正生效：覆盖率与深挖关键词只是参考信号，不是机械阈值；"
+        "回答已充分时即使出现关键词也应为 false，存在值得深挖的缺口/矛盾/含糊处时即使覆盖率较高也可为 true；"
+        "单题最多追问2次（followup_allowed=false 时必须为 false）；"
+        "追问必须聚焦一个具体缺口或回答中的细节，避免重复原题或一次提出多个问题；"
+        "should_followup=false 时 followup_question 输出空字符串。"
         "只输出 JSON，不要输出额外文字，字段为："
         '{"coverage":0-100,"hit_points":["..."],"miss_points":["..."],'
         '"deep_keyword":true,"should_followup":true,"followup_question":"...","reason":"..."}'
@@ -580,7 +668,7 @@ async def _llm_followup_decision(
             success=True,
             latency_ms=round((time.perf_counter() - started) * 1000),
             session_id=session.id,
-            prompt_version="followup-v1",
+            prompt_version="followup-v2",
             temperature=settings.deepseek_temperature,
             extra={"turn_id": turn.id, "question_index": turn.question_index},
         )
@@ -594,7 +682,7 @@ async def _llm_followup_decision(
             latency_ms=round((time.perf_counter() - started) * 1000),
             error=str(exc),
             session_id=session.id,
-            prompt_version="followup-v1",
+            prompt_version="followup-v2",
             temperature=settings.deepseek_temperature,
             extra={"turn_id": turn.id, "question_index": turn.question_index},
         )
@@ -604,7 +692,15 @@ async def _llm_followup_decision(
     hit_points = _coerce_string_list(data.get("hit_points"), heuristic.hit_points)
     miss_points = _coerce_string_list(data.get("miss_points"), heuristic.miss_points)
     deep_keyword = _coerce_bool(data.get("deep_keyword"), heuristic.deep_keyword)
-    should_followup = followup_allowed and (coverage < 60 or deep_keyword)
+    # LLM 的 should_followup 真正生效（决策优先）；规则只做两件事：
+    # 1) 追问次数上限（followup_allowed）硬约束；2) LLM 未给出布尔决策时兜底。
+    llm_should = data.get("should_followup")
+    if isinstance(llm_should, bool):
+        should_followup = followup_allowed and llm_should
+        decision_source = "llm"
+    else:
+        should_followup = followup_allowed and (coverage < 60 or deep_keyword)
+        decision_source = "llm_rule_fallback"
     followup_question = str(data.get("followup_question") or "").strip()[:500]
     if should_followup and not followup_question:
         followup_question = fallback_followup_question(
@@ -627,6 +723,8 @@ async def _llm_followup_decision(
         "followup_question": followup_question,
         "reason": reason,
         "source": "llm",
+        "decision_source": decision_source,
+        "llm_should_followup": llm_should if isinstance(llm_should, bool) else None,
         "retrieved_chunk_ids": [int(chunk["chunk_id"]) for chunk in retrieved_chunks],
     }
 
@@ -651,6 +749,7 @@ async def _decide_followup(
             "followup_question": "",
             "reason": _rule_reason(0, False, False, followup_count),
             "source": "rule",
+            "decision_source": "rule_cap",
             "retrieved_chunk_ids": [],
         }
 
@@ -738,6 +837,7 @@ async def _decide_followup(
             followup_count,
         ),
         "source": "fallback_rule",
+        "decision_source": "fallback_rule",
         "retrieved_chunk_ids": [int(chunk["chunk_id"]) for chunk in retrieved_chunks],
     }
 
@@ -758,6 +858,8 @@ def _build_decision_record(
         "deep_keyword": bool(core.get("deep_keyword")),
         "retrieved_chunk_ids": core.get("retrieved_chunk_ids") or [],
         "source": core.get("source", "rule"),
+        "decision_source": core.get("decision_source") or core.get("source", "rule"),
+        "llm_should_followup": core.get("llm_should_followup"),
         "followup_count": followup_count,
         "question_index": question_index,
     }
@@ -773,6 +875,9 @@ def _decision_out(record: dict) -> DecisionOut:
         deep_keyword=bool(record.get("deep_keyword")),
         retrieved_chunk_ids=record.get("retrieved_chunk_ids") or [],
         source=record.get("source", "rule"),
+        decision_source=str(
+            record.get("decision_source") or record.get("source", "rule")
+        ),
         followup_count=int(record.get("followup_count", 0)),
         question_index=int(record.get("question_index", 0)),
     )
@@ -813,6 +918,8 @@ async def create_session(
         interviewer_style=payload.interviewer_style,
         status="in_progress",
         started_at=now,
+        last_active_at=now,
+        paused_seconds=0,
         question_plan=plan,
         current_question_index=0,
         opening_text=None,
@@ -867,10 +974,11 @@ async def submit_answer(
 
     turn = turns[-1]
     now = _utcnow()
+    _touch_session(session, now)  # 离线段先固化扣除，再判超时
     per_question = _per_question_limit(session)
     question_elapsed = max(0, int((now - turn.asked_at).total_seconds()))
     total_elapsed = _session_elapsed(session, now)
-    session_timed_out = total_elapsed > session.duration_limit
+    session_timed_out = total_elapsed >= session.duration_limit
     is_timeout = question_elapsed > per_question or session_timed_out
 
     turn.answer_text = payload.answer_text
@@ -879,6 +987,7 @@ async def submit_answer(
     turn.answered_at = now
     turn.status = "answered"
     session.updated_at = now
+    session.last_active_at = now
     await _audit(
         db,
         user.id,
@@ -930,6 +1039,7 @@ async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut
 
     plan_item = plan[last_turn.question_index]
     now = _utcnow()
+    _touch_session(session, now)
     total_elapsed = _session_elapsed(session, now)
     followup_count = sum(
         1
@@ -963,7 +1073,7 @@ async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut
         detail = await get_session_detail(db, session.id, user)
         return NextOut(decision=_decision_out(record), session=detail)
 
-    if total_elapsed > session.duration_limit:
+    if total_elapsed >= session.duration_limit:
         record = _build_decision_record(
             "finish",
             last_turn.question_index,
@@ -1065,6 +1175,7 @@ async def finish_session(db: AsyncSession, session_id: int, user: User) -> Sessi
         return await get_session_detail(db, session.id, user)
 
     now = _utcnow()
+    _touch_session(session, now)
     turns = await _get_turns(db, session.id)
     if turns and turns[-1].status == "answered" and turns[-1].decision is None:
         last_turn = turns[-1]
@@ -1106,12 +1217,31 @@ async def get_replay(db: AsyncSession, session_id: int, user: User) -> ReplayOut
         raise AppError("POSITION_NOT_FOUND", "岗位不存在", 404)
     turns = await _get_turns(db, session.id)
     now = _utcnow()
-    end_time = session.finished_at or now
-    elapsed = (
-        max(0, int((end_time - session.started_at).total_seconds()))
-        if session.started_at is not None
-        else 0
+    elapsed = _session_elapsed(session, now)
+    # 逐题得分：该 session 全部维度评估按 turn 分组
+    evaluation_rows = list(
+        (
+            await db.scalars(
+                select(Evaluation)
+                .join(InterviewTurn, Evaluation.turn_id == InterviewTurn.id)
+                .where(InterviewTurn.session_id == session.id)
+                .order_by(Evaluation.id)
+            )
+        ).all()
     )
+    evaluations_by_turn: dict[int, list[Evaluation]] = {}
+    for item in evaluation_rows:
+        evaluations_by_turn.setdefault(item.turn_id, []).append(item)
+
+    def _turn_total(turn_id: int) -> float | None:
+        content_scores = [
+            item.score
+            for item in evaluations_by_turn.get(turn_id, [])
+            if item.dimension in CONTENT_DIMENSIONS
+        ]
+        if not content_scores:
+            return None
+        return round(sum(content_scores) / len(content_scores), 1)
     return ReplayOut(
         session_id=session.id,
         position_id=position.id,
@@ -1147,6 +1277,15 @@ async def get_replay(db: AsyncSession, session_id: int, user: User) -> ReplayOut
                 asr_raw_text=turn.asr_raw_text,
                 asr_confidence=turn.asr_confidence,
                 speech_features=turn.speech_features,
+                evaluations=[
+                    ReplayEvaluationOut(
+                        dimension=item.dimension,
+                        score=item.score,
+                        evidence=item.evidence,
+                    )
+                    for item in evaluations_by_turn.get(turn.id, [])
+                ],
+                total_score=_turn_total(turn.id),
             )
             for turn in turns
         ],
@@ -1247,9 +1386,15 @@ async def submit_voice_answer(
         )
 
     turns = await _get_turns(db, session.id)
-    if not turns or turns[-1].status != "asking":
+    # asking 为首次录音；transcribed 为转写确认页“重新录音”，允许覆盖重传
+    if not turns or turns[-1].status not in {"asking", "transcribed"}:
         raise AppError("NO_PENDING_QUESTION", "当前没有等待语音回答的题目", 409)
     turn = turns[-1]
+    if turn.status == "transcribed" and turn.answer_audio_path:
+        # 重录覆盖前先删旧录音文件，避免孤儿文件
+        delete_audio(turn.answer_audio_path)
+        turn.answer_audio_path = None
+        turn.audio_mime_type = None
 
     if not audio_bytes:
         raise AppError("EMPTY_AUDIO", "录音内容为空", 400)
@@ -1271,7 +1416,11 @@ async def submit_voice_answer(
                     "asr_unavailable",
                     "语音识别服务不可用，已自动切换为文字作答，请直接输入回答。",
                 )
-                session.updated_at = now
+                # 已授权且录音已被处理，即使 ASR 降级也落库授权记录
+                turn.consent_audio = True
+                turn.consent_at = now
+                turn.consent_version = "v1"
+                _touch_session(session, now)
                 await _audit(
                     db,
                     user.id,
@@ -1309,32 +1458,49 @@ async def submit_voice_answer(
                 asr_result.confidence,
                 asr_result.provider,
                 asr_result.model,
+                segments=asr_result.segments,
             )
     except AudioProcessingError as exc:
         raise AppError("INVALID_AUDIO", str(exc), 400) from None
 
+    # 加密密钥未配置/无效时明确降级标注：录音不落盘，但转写文本与特征保留，
+    # 不因存储配置问题丢弃整轮回答；绝不回退到由 JWT 派生密钥。
+    audio_filename: str | None
+    audio_storage_degraded = False
     try:
         audio_filename = save_encrypted_audio(audio_bytes)
-    except AudioStorageError:
-        raise AppError("AUDIO_STORAGE_ERROR", "录音保存失败", 500) from None
+    except AudioStorageError as exc:
+        audio_filename = None
+        audio_storage_degraded = True
+        _add_degraded(
+            session,
+            "audio_storage",
+            "encryption_key_missing_or_invalid",
+            f"录音未保存：{exc}；转写文本已保留，本轮无可回放录音。",
+        )
 
+    _touch_session(session, now)
     per_question = _per_question_limit(session)
     question_elapsed = max(0, int((now - turn.asked_at).total_seconds()))
     total_elapsed = _session_elapsed(session, now)
 
     turn.answer_audio_path = audio_filename
-    turn.audio_mime_type = normalized_mime
+    turn.audio_mime_type = normalized_mime if audio_filename else None
     turn.consent_audio = True
+    turn.consent_at = now
+    turn.consent_version = "v1"
+    turn.asr_segments = list(asr_result.segments or [])
     turn.asr_raw_text = asr_result.text
     turn.asr_confidence = asr_result.confidence
     turn.duration_sec = int(round(stats.duration_sec))
     turn.speech_features = features
     turn.answer_text = asr_result.text
     turn.status = "transcribed"
-    turn.is_timeout = question_elapsed > per_question or total_elapsed > session.duration_limit
+    turn.is_timeout = question_elapsed > per_question or total_elapsed >= session.duration_limit
     turn.answered_at = None
     turn.decision = None
     session.updated_at = now
+    session.last_active_at = now
 
     await _audit(
         db,
@@ -1344,6 +1510,11 @@ async def submit_voice_answer(
             "session_id": session.id,
             "turn_id": turn.id,
             "consent_audio": True,
+            "consent_at": now.isoformat(),
+            "consent_version": "v1",
+            "audio_stored": audio_filename is not None,
+            "audio_storage_degraded": audio_storage_degraded,
+            "asr_segment_count": len(turn.asr_segments or []),
             "audio_bytes": len(audio_bytes),
             "duration_sec": features["duration_sec"],
             "speech_rate_cpm": features["speech_rate_cpm"],
@@ -1372,8 +1543,24 @@ async def submit_voice_answer(
         speech_features=turn.speech_features,
         duration_sec=float((turn.speech_features or {}).get("duration_sec", 0.0)),
         consent_audio=True,
-        degraded=False,
-        message="转写完成，请核对或修正后确认提交",
+        degraded=audio_storage_degraded,
+        fallback_mode="transcript_only" if audio_storage_degraded else None,
+        message=(
+            "转写完成（录音因加密密钥未配置未保存，仅保留文本），请核对或修正后确认提交"
+            if audio_storage_degraded
+            else "转写完成，请核对或修正后确认提交"
+        ),
+        degraded_event=(
+            DegradedEventOut(
+                **next(
+                    item
+                    for item in (session.degraded_events or [])
+                    if item.get("stage") == "audio_storage"
+                )
+            )
+            if audio_storage_degraded
+            else None
+        ),
     )
 
 
@@ -1406,7 +1593,7 @@ async def correct_asr(
     if payload.confirm:
         turn.status = "answered"
         turn.answered_at = now
-    session.updated_at = now
+    _touch_session(session, now)
     await _audit(
         db,
         user.id,
@@ -1445,3 +1632,31 @@ async def get_turn_audio(
     except AudioStorageError:
         raise AppError("AUDIO_UNAVAILABLE", "录音文件不可用", 404) from None
     return audio_bytes, turn.audio_mime_type or "audio/webm"
+
+
+async def delete_turn_audio(
+    db: AsyncSession, session_id: int, turn_id: int, user: User
+) -> AudioDeleteOut:
+    """删除单条录音：校验归属后删文件并清路径/类型，写审计日志。幂等。"""
+    session = await _load_session_for_user(db, session_id, user)
+    turn = await db.get(InterviewTurn, turn_id)
+    if turn is None or turn.session_id != session.id:
+        raise AppError("TURN_NOT_FOUND", "问答记录不存在", 404)
+    filename = turn.answer_audio_path
+    had_audio = bool(filename)
+    if filename:
+        delete_audio(filename)
+        # delete_audio 吞掉 OSError；此处复核文件确已消失，否则不清 DB 以免假删
+        remaining = Path(settings.audio_storage_dir) / Path(filename).name
+        if remaining.is_file():
+            raise AppError("AUDIO_DELETE_FAILED", "录音文件删除失败，请稍后重试", 500)
+    turn.answer_audio_path = None
+    turn.audio_mime_type = None
+    await _audit(
+        db,
+        user.id,
+        "audio_delete",
+        {"session_id": session.id, "turn_id": turn.id, "had_audio": had_audio},
+    )
+    await db.commit()
+    return AudioDeleteOut(deleted=True)
