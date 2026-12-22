@@ -69,6 +69,7 @@ export default function InterviewSetupPage() {
   const [questionCount, setQuestionCount] = useState(6);
   const [durationMinutes, setDurationMinutes] = useState(25);
   const [style, setStyle] = useState<InterviewerStyle>("专业");
+  const [mode, setMode] = useState<"text" | "voice">("text");
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -144,7 +145,7 @@ export default function InterviewSetupPage() {
         question_count: safeCount,
         duration_limit: Math.max(30, Math.round(safeMinutes * 60)),
         interviewer_style: style,
-        mode: "text",
+        mode,
       });
       router.push(`/interview/${created.id}`);
     } catch (err) {
@@ -173,7 +174,7 @@ export default function InterviewSetupPage() {
           <section className="py-8 lg:py-12">
             <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
               <span className="h-px w-9 bg-[#a24c2f]" />
-              STAGE 3 · TEXT INTERVIEW
+              STAGE 4 · VOICE &amp; TEXT INTERVIEW
             </div>
             <h1 className="mt-4 font-display text-4xl leading-tight text-[#17231e] sm:text-5xl">
               开始一场可追踪的练习。
@@ -346,16 +347,45 @@ export default function InterviewSetupPage() {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#173f33]/10 bg-[#f3eee3] px-4 py-3 text-sm">
-                    <div>
-                      <p className="font-medium text-[#223c31]">作答模式：文字</p>
-                      <p className="mt-1 text-xs text-[#78847c]">
-                        语音录音与 ASR 转写将在阶段 4 开放；当前阶段使用文字作答。
-                      </p>
+                  <div>
+                    <p className="text-sm font-medium text-[#33473d]">作答模式</p>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        onClick={() => setMode("text")}
+                        className={`rounded-xl border p-4 text-left transition ${
+                          mode === "text"
+                            ? "border-[#2d6a55] bg-[#e4efe7]"
+                            : "border-[#173f33]/12 bg-[#f7f3ea] hover:border-[#173f33]/25"
+                        }`}
+                      >
+                        <span className="block text-sm font-semibold text-[#223c31]">
+                          文字作答
+                        </span>
+                        <span className="mt-1 block text-xs leading-6 text-[#78847c]">
+                          直接输入回答，不使用录音与语音特征分析。
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMode("voice")}
+                        className={`rounded-xl border p-4 text-left transition ${
+                          mode === "voice"
+                            ? "border-[#2d6a55] bg-[#e4efe7]"
+                            : "border-[#173f33]/12 bg-[#f7f3ea] hover:border-[#173f33]/25"
+                        }`}
+                      >
+                        <span className="block text-sm font-semibold text-[#223c31]">
+                          语音作答
+                          <span className="ml-2 rounded-full bg-[#e4e6f2] px-2 py-0.5 text-[10px] font-medium text-[#3e4a78]">
+                            阶段 4
+                          </span>
+                        </span>
+                        <span className="mt-1 block text-xs leading-6 text-[#78847c]">
+                          录音授权后上传，自动转写与修正，并计算语速、停顿、静默率、填充词等特征；ASR 异常时自动切换文字。
+                        </span>
+                      </button>
                     </div>
-                    <span className="rounded-full bg-[#dce8de] px-3 py-1 text-[11px] font-medium text-[#23604d]">
-                      阶段 3
-                    </span>
                   </div>
 
                   {error && (
@@ -437,6 +467,7 @@ export default function InterviewSetupPage() {
                     <li>· 组卷按技能树权重抽题，四类题按岗位配比分配。</li>
                     <li>· 每题最多 2 次追问；刷新页面会恢复到当前待答题。</li>
                     <li>· 超时会记录标记，提交后会继续进入下一题或结束。</li>
+                    <li>· 语音作答需先授权录音；音频加密存储，仅本人可回放。</li>
                     <li>· 评分、报告与复测将在阶段 5–6 接入。</li>
                   </ul>
                 </section>

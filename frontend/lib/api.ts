@@ -68,13 +68,31 @@ export type SessionList = {
 export type Difficulty = "easy" | "medium" | "hard";
 export type InterviewerStyle = "温和" | "严格" | "专业";
 
+export type SpeechFeatures = {
+  duration_sec?: number;
+  speech_duration_sec?: number;
+  silence_sec?: number;
+  silence_ratio?: number;
+  pause_count?: number;
+  longest_pause_sec?: number;
+  speech_rate_cpm?: number;
+  spoken_char_count?: number;
+  filler_count?: number;
+  filler_ratio?: number;
+  filler_words?: Record<string, number>;
+  asr_confidence?: number | null;
+  asr_provider?: string;
+  asr_model?: string;
+  transcript_corrected?: boolean;
+};
+
 export type SessionCreatePayload = {
   position_id: number;
   difficulty: Difficulty;
   question_count: number;
   duration_limit?: number | null;
   interviewer_style: InterviewerStyle;
-  mode: "text";
+  mode: "text" | "voice";
 };
 
 export type DegradedEvent = {
@@ -99,6 +117,11 @@ export type CurrentTurn = {
   question_elapsed_seconds: number;
   question_remaining_seconds: number;
   is_over_question_limit: boolean;
+  answer_text?: string | null;
+  asr_raw_text?: string | null;
+  asr_confidence?: number | null;
+  speech_features?: SpeechFeatures | null;
+  has_audio?: boolean;
 };
 
 export type SessionDetail = {
@@ -138,6 +161,32 @@ export type AnswerResponse = {
   message: string;
 };
 
+export type VoiceAnswerResponse = {
+  turn_id: number;
+  status: "transcribed" | "text_fallback";
+  asr_status: "ok" | "degraded";
+  asr_raw_text: string | null;
+  asr_confidence: number | null;
+  answer_text: string | null;
+  speech_features: SpeechFeatures | null;
+  duration_sec: number | null;
+  consent_audio: boolean;
+  degraded: boolean;
+  fallback_mode: string | null;
+  message: string;
+  degraded_event: DegradedEvent | null;
+};
+
+export type ASRCorrectionResponse = {
+  turn_id: number;
+  status: string;
+  answer_text: string;
+  asr_raw_text: string | null;
+  speech_features: SpeechFeatures;
+  was_corrected: boolean;
+  confirmed: boolean;
+};
+
 export type DecisionInfo = {
   action: "followup" | "next" | "finish";
   reason: string;
@@ -170,6 +219,9 @@ export type ReplayTurn = {
   answered_at: string | null;
   decision: Record<string, unknown> | null;
   has_audio: boolean;
+  asr_raw_text: string | null;
+  asr_confidence: number | null;
+  speech_features: SpeechFeatures | null;
 };
 
 export type ReplayResponse = {
@@ -277,7 +329,7 @@ async function request<T>(
 ): Promise<T> {
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
-  if (options.body !== undefined && !headers.has("Content-Type")) {
+  if (typeof options.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (token) {
@@ -381,6 +433,70 @@ export const api = {
       { method: "POST", body: JSON.stringify({ answer_text: answerText }) },
       token,
     );
+  },
+  submitVoiceAnswer(
+    token: string,
+    sessionId: number,
+    audioBlob: Blob,
+    durationSec: number,
+    consent: boolean,
+  ) {
+    const form = new FormData();
+    const extension = audioBlob.type.includes("ogg")
+      ? "ogg"
+      : audioBlob.type.includes("mp4")
+        ? "m4a"
+        : audioBlob.type.includes("wav")
+          ? "wav"
+          : "webm";
+    form.append("audio", audioBlob, `recording-${sessionId}.${extension}`);
+    form.append("consent_audio", consent ? "true" : "false");
+    form.append("duration_sec", String(Math.max(1, Math.round(durationSec))));
+    return request<VoiceAnswerResponse>(
+      `/api/v1/sessions/${sessionId}/answer`,
+      { method: "POST", body: form },
+      token,
+    );
+  },
+  correctAsr(
+    token: string,
+    sessionId: number,
+    turnId: number,
+    answerText: string,
+    confirm = true,
+  ) {
+    return request<ASRCorrectionResponse>(
+      `/api/v1/sessions/${sessionId}/answer/${turnId}/correct-asr`,
+      {
+        method: "POST",
+        body: JSON.stringify({ answer_text: answerText, confirm }),
+      },
+      token,
+    );
+  },
+  async turnAudio(token: string, sessionId: number, turnId: number): Promise<Blob> {
+    let response: Response;
+    try {
+      response = await fetch(
+        `${API_BASE_URL}/api/v1/sessions/${sessionId}/turns/${turnId}/audio`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+    } catch {
+      throw new ApiError(0, "NETWORK_ERROR", "无法连接后端服务，请确认服务已启动");
+    }
+    if (!response.ok) {
+      let code = "AUDIO_ERROR";
+      let message = `获取录音失败（HTTP ${response.status}）`;
+      try {
+        const payload = (await response.json()) as ErrorPayload;
+        code = payload.code ?? code;
+        message = payload.message ?? message;
+      } catch {
+        // keep default error
+      }
+      throw new ApiError(response.status, code, message);
+    }
+    return response.blob();
   },
   nextStep(token: string, sessionId: number) {
     return request<NextResponse>(

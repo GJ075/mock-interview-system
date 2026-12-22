@@ -1,16 +1,25 @@
-from fastapi import APIRouter, Depends, Path, status
+import io
+from typing import Union
+
+from fastapi import APIRouter, Depends, Path, Request, status
+from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.errors import AppError
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas.interview import (
+    ASRCorrectionOut,
+    ASRCorrectionRequest,
     AnswerOut,
     AnswerRequest,
     NextOut,
     ReplayOut,
     SessionCreateRequest,
     SessionDetailOut,
+    VoiceAnswerOut,
 )
 from app.services import interview as interview_service
 
@@ -35,14 +44,82 @@ async def get_session(
     return await interview_service.get_session_detail(db, session_id, current_user)
 
 
-@router.post("/{session_id}/answer", response_model=AnswerOut)
+@router.post("/{session_id}/answer", response_model=Union[AnswerOut, VoiceAnswerOut])
 async def submit_answer(
-    payload: AnswerRequest,
+    request: Request,
     session_id: int = Path(ge=1),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> AnswerOut:
-    return await interview_service.submit_answer(db, session_id, current_user, payload)
+) -> Union[AnswerOut, VoiceAnswerOut]:
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+
+    if content_type == "application/json":
+        try:
+            raw = await request.json()
+        except Exception:
+            raise AppError("VALIDATION_ERROR", "请求体 JSON 解析失败", 422) from None
+        try:
+            payload = AnswerRequest.model_validate(raw)
+        except ValidationError:
+            raise AppError("VALIDATION_ERROR", "请求参数校验失败", 422) from None
+        return await interview_service.submit_answer(db, session_id, current_user, payload)
+
+    if content_type == "multipart/form-data":
+        form = await request.form()
+        audio = form.get("audio")
+        if audio is None or not hasattr(audio, "read"):
+            raise AppError("AUDIO_REQUIRED", "请上传录音文件字段 audio", 400)
+        consent_raw = str(form.get("consent_audio") or "").strip().lower()
+        consent_audio = consent_raw in {"1", "true", "yes", "on"}
+        audio_bytes = await audio.read()
+        filename = getattr(audio, "filename", None) or "recording.webm"
+        file_type = getattr(audio, "content_type", None) or "application/octet-stream"
+        return await interview_service.submit_voice_answer(
+            db,
+            session_id,
+            current_user,
+            audio_bytes=audio_bytes,
+            filename=filename,
+            content_type=file_type,
+            consent_audio=consent_audio,
+        )
+
+    raise AppError(
+        "UNSUPPORTED_MEDIA_TYPE",
+        "回答接口仅支持 application/json 或 multipart/form-data",
+        415,
+    )
+
+
+@router.post("/{session_id}/answer/{turn_id}/correct-asr", response_model=ASRCorrectionOut)
+async def correct_asr(
+    payload: ASRCorrectionRequest,
+    session_id: int = Path(ge=1),
+    turn_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ASRCorrectionOut:
+    return await interview_service.correct_asr(db, session_id, turn_id, current_user, payload)
+
+
+@router.get("/{session_id}/turns/{turn_id}/audio")
+async def get_turn_audio(
+    session_id: int = Path(ge=1),
+    turn_id: int = Path(ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    audio_bytes, media_type = await interview_service.get_turn_audio(
+        db, session_id, turn_id, current_user
+    )
+    return StreamingResponse(
+        io.BytesIO(audio_bytes),
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="turn-{turn_id}.audio"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.post("/{session_id}/next", response_model=NextOut)

@@ -2,7 +2,7 @@
 
 面向 Java 后端与 Web 前端两个岗位，提供“模拟面试 — 智能评估 — 闭环反馈”的岗位配置驱动 Web 系统。
 
-> 当前进度：**阶段 3 模拟面试（文字版）**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字模拟面试（组卷抽题、单题计时与超时标记、逐题作答、追问决策、断点续面、问答回放）；语音链路、评分报告、闭环反馈与管理后台将在阶段 4–8 依次实施。
+> 当前进度：**阶段 4 语音链路**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试（录音授权、加密上传、ASR 转写与修正、表达特征提取、追问决策、断点续面、回放）；评分报告、闭环反馈与管理后台将在阶段 5–8 依次实施。
 
 ## 技术栈
 
@@ -14,7 +14,8 @@
 | 认证 | bcrypt 加盐密码哈希 + JWT（HS256，有效期 24 小时） |
 | Embedding | BGE-M3（本地 HTTP 服务或 OpenAI 兼容 API）；无模型时可用 1024 维哈希开发降级 |
 | LLM 面试官 | DeepSeek（OpenAI 兼容）；未配置 Key 或调用失败时显式降级为模板话术 + 规则追问 |
-| 语音（阶段 4 接入） | ASR |
+| 语音识别 | 优先 OpenAI 兼容 ASR API；本地回退 faster-whisper small（CPU int8）；ASR 关闭/异常时自动切文字 |
+| 音频 | ffmpeg 解码 + 16k PCM 特征分析；Fernet 加密私有卷存储，鉴权后回放 |
 | 部署 | Docker Compose（db + api + web） |
 
 ## 快速开始
@@ -33,6 +34,8 @@ docker compose exec api python -m app.scripts.seed_catalog
 - `docker compose up` 时 API 容器自动执行 `alembic upgrade head`，并在 `SEED_DEMO_ACCOUNTS=true` 时写入/重置演示账号。
 - `seed_catalog` 写入两岗位、技能树、能力模型、题库、资源与知识库，可重复执行；内容未变化时不会重复向量化。
 - `.env.example` 默认 `EMBEDDING_MODE=hash`（无外部模型即可运行，数据库会标注 `dev-hash-1024`）；使用真实 BGE-M3 请按下方“Embedding 配置”修改本地 `.env` 后重新执行 `seed_catalog`。
+- `.env.example` 默认 `ASR_MODE=disabled`（语音上传自动切文字兜底）；使用本地 ASR 请设 `ASR_MODE=whisper_local`，首次识别会将 faster-whisper small（约 464MB）下载到 `asr_models` 卷；也可设 `ASR_MODE=openai` 并配置 `ASR_BASE_URL` / `ASR_API_KEY`。
+- 音频加密密钥 `AUDIO_ENCRYPTION_KEY` 仅放本地 `.env`（Fernet key，可由 `base64.urlsafe_b64encode(secrets.token_bytes(32))` 生成）；缺失或为占位符时从 `JWT_SECRET` 派生本地密钥。
 
 等待容器健康检查通过后访问：
 
@@ -87,13 +90,13 @@ docker compose down
 - 前端 `/positions` 页面：岗位切换、技能树、能力模型与 BARS 锚点、知识库语义检索
 - 导入模板：`backend/templates/questions_import.json`、`backend/templates/questions_import.csv`
 
-## 当前阶段（阶段 3）交付范围
+## 已完成模块（阶段 3）
 
 - 数据库迁移 `0003_interview`：新增 `interview_sessions`（组卷快照 `question_plan`、当前题号、降级事件）、`interview_turns`（主问题/追问、回答文本、用时、超时标记、决策记录）与 `audit_logs`
 - 建场组卷：`POST /api/v1/sessions`
   - 按技能树权重加权抽样，四类题按岗位 `category_ratios`（默认技术 40% / 项目 30% / 场景 20% / 行为 10%）用最大余数法分配
   - 难度档位 `easy/medium/hard` 映射目标难度 2/3/4，优先选取目标 ±1 的题目，某类别不足时在本类别内回退
-  - 支持岗位、题量（1–12，默认 6）、整场时长（秒，默认取岗位模板 25 分钟）、面试官风格（温和/专业/严格）；阶段 3 仅支持文字模式，语音模式返回 400
+  - 支持岗位、题量（1–12，默认 6）、整场时长（秒，默认取岗位模板 25 分钟）、面试官风格（温和/专业/严格）；阶段 3 验收使用文字模式，阶段 4 已开放语音模式
 - 文字作答与追问：`POST /sessions/{id}/answer` → `POST /sessions/{id}/next`
   - 单题计时 = `ceil(整场时长 / 题量)`，超时仅记录 `is_timeout` 标记，不丢弃回答；整场超时后下一次决策自动结束
   - 追问判定结合参考要点覆盖启发式、RAG 检索片段与 DeepSeek（配置 Key 时）；规则：覆盖率 < 60% 或出现可深挖关键词即追问，单题最多 2 次
@@ -104,25 +107,40 @@ docker compose down
 - 个人中心：`GET /api/v1/me/sessions` 查询真实面试记录
 - 前端：`/interview` 面试配置与最近场次、`/interview/{id}` 答题/计时/降级提示/断点恢复、`/interview/{id}/replay` 文字回放
 
-本阶段**不包含**：录音、ASR、表达特征、评分与报告、闭环反馈、管理后台审计页面。录音与评分按计划在阶段 4–5 接入。
+## 当前阶段（阶段 4）交付范围
+
+- 数据库迁移 `0004_voice`：`interview_turns.status` 增加 `transcribed`（待确认转写），新增 `audio_mime_type`
+- 语音作答流程（仅 `mode=voice` 的场次）：
+  1. 前端点击“开始录音”先弹出录音授权确认；未授权不调用录音、不上传；后端对 `consent_audio=false` 的音频请求返回 403 `AUDIO_CONSENT_REQUIRED` 并写审计
+  2. 浏览器 `MediaRecorder` 录制 WebM/Opus（最长 120 秒），通过 `multipart/form-data` 上传 `audio`、`consent_audio=true`
+  3. 后端 ffmpeg 解码为 16kHz 单声道 PCM，计算音频特征；调用 ASR（本地 faster-whisper small 或 OpenAI 兼容接口）得到转写文本与置信度
+  4. 原始音频经 Fernet 加密写入私有卷 `audio_data`（UUID `.enc` 文件名，不位于静态目录）；数据库记录 `answer_audio_path`、`audio_mime_type`、`asr_raw_text`、`asr_confidence`、`consent_audio=true`、`speech_features`
+  5. `turn.status=transcribed`，返回原始转写、置信度与特征值；学生可修正文本并通过 `correct-asr` 确认（`status=answered`），随后调用 `/next` 进入追问/换题/结束
+  6. 转写确认前调用 `/next` 返回 409 `ASR_CONFIRM_REQUIRED`；刷新页面时 `GET /sessions/{id}` 返回待确认转写内容与音频标记
+- 表达特征（`speech_features` 原始值，评分映射在阶段 5）：`speech_rate_cpm`（字/分钟）、`spoken_char_count`、`speech_duration_sec`、`silence_sec`、`silence_ratio`、`pause_count`、`longest_pause_sec`、`filler_count`、`filler_ratio`、`filler_words`、`asr_confidence`、`duration_sec`、`asr_provider`、`asr_model`、`transcript_corrected`
+- 音频回放：`GET /api/v1/sessions/{id}/turns/{turn_id}/audio` 仅本人可访问，服务端解密后流式返回；教师访问返回 403 `AUDIO_ACCESS_FORBIDDEN`
+- ASR 降级：`ASR_MODE=disabled` 或识别/调用异常时，返回 `status=text_fallback`、`degraded=true`、`fallback_mode=text`，会话记录 `asr_unavailable` 事件，音频不落盘，前端自动切换为文字输入并明示降级
+- 前端：面试配置新增文字/语音模式选择；语音答题页包含授权弹窗、录音计时、上传转写、特征展示、文本修正确认、录音播放；回放页展示原始转写、特征值与加密音频播放器
+
+本阶段**不包含**：表达 3 维评分映射、内容评分与报告、闭环反馈、音频删除接口与管理后台页面。删除接口与降级全链路按计划在阶段 5–7 完成。
 
 ## 核心接口
 
-### 模拟面试（阶段 3，登录后访问且仅本人）
+### 模拟面试与语音（阶段 3–4，登录后访问且仅本人）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/v1/sessions` | 建场并组卷，body：`{position_id, difficulty, question_count, duration_limit?, interviewer_style, mode}`；返回首题与开场白 |
-| GET | `/api/v1/sessions/{id}` | 会话详情与当前待答题（断点续面） |
-| POST | `/api/v1/sessions/{id}/answer` | 提交文字回答，body：`{answer_text}`；返回用时与超时标记 |
+| POST | `/api/v1/sessions` | 建场并组卷，body：`{position_id, difficulty, question_count, duration_limit?, interviewer_style, mode}`；`mode` 支持 `text` / `voice` |
+| GET | `/api/v1/sessions/{id}` | 会话详情与当前待答题；语音转写待确认时返回 `status=transcribed`、`answer_text`、`asr_raw_text`、`speech_features` |
+| POST | `/api/v1/sessions/{id}/answer` | `application/json` `{answer_text}` 提交文字回答；`multipart/form-data` 上传 `audio` + `consent_audio=true` 进行语音转写 |
+| POST | `/api/v1/sessions/{id}/answer/{turn_id}/correct-asr` | 修正/确认转写，body `{answer_text, confirm=true}`，返回更新后的特征与状态 |
+| GET | `/api/v1/sessions/{id}/turns/{turn_id}/audio` | 鉴权解密回放录音（仅本人，教师 403） |
 | POST | `/api/v1/sessions/{id}/next` | 追问 / 换题 / 结束决策，返回 `decision` 与更新后的会话 |
 | POST | `/api/v1/sessions/{id}/finish` | 主动结束面试（幂等） |
-| GET | `/api/v1/sessions/{id}/replay` | 文字回放（教师 403，非本人 403） |
+| GET | `/api/v1/sessions/{id}/replay` | 回放（文字问答、语音转写、特征值、音频标记、决策依据） |
 | GET | `/api/v1/me/sessions` | 本人面试列表 |
 
-## 核心接口
-
-### 岗位与知识库（登录后访问）
+### 岗位与知识库（阶段 2，登录后访问）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -233,7 +251,8 @@ mock-interview-system/
 │   │   └── versions/
 │   │       ├── 0001_create_users.py
 │   │       ├── 0002_catalog_knowledge.py
-│   │       └── 0003_interview.py     # 会话、问答流水、审计日志
+│   │       ├── 0003_interview.py     # 会话、问答流水、审计日志
+│   │       └── 0004_voice.py         # 语音转写状态与音频 MIME 类型
 │   ├── app/
 │   │   ├── main.py
 │   │   ├── api/
@@ -270,7 +289,11 @@ mock-interview-system/
 │   │   │   ├── knowledge.py          # 入库与余弦检索
 │   │   │   ├── llm.py                # DeepSeek OpenAI 兼容客户端
 │   │   │   ├── followup.py           # 要点覆盖启发式与追问提示
-│   │   │   └── interview.py          # 组卷、状态机、计时、回放
+│   │   │   ├── interview.py          # 组卷、状态机、计时、回放、语音作答
+│   │   │   ├── asr.py                # faster-whisper / OpenAI 兼容 ASR
+│   │   │   ├── audio_processing.py   # ffmpeg 解码为 16k PCM
+│   │   │   ├── audio_storage.py      # Fernet 加密私有音频存储
+│   │   │   └── speech_features.py    # 语速/停顿/静默率/填充词特征
 │   │   └── scripts/
 │   │       ├── seed_users.py
 │   │       └── seed_catalog.py
@@ -343,7 +366,17 @@ mock-interview-system/
 | `DEEPSEEK_MODEL` | `deepseek-chat` | 对话模型名 |
 | `DEEPSEEK_TIMEOUT_SECONDS` | `30` | LLM 请求超时（秒） |
 | `DEEPSEEK_TEMPERATURE` | `0.1` | 追问/过渡语生成温度 |
-| `ASR_API_KEY` | 占位符 | 阶段 4 接入语音识别时使用 |
+| `ASR_MODE` | `disabled` | `disabled` / `whisper_local` / `openai` |
+| `ASR_MODEL` | `small` | 本地 faster-whisper 模型或兼容 API 模型名 |
+| `ASR_BASE_URL` | 空 | OpenAI 兼容 `/audio/transcriptions` 服务地址 |
+| `ASR_API_KEY` | 占位符 | 云端 ASR API Key |
+| `ASR_LANGUAGE` | `zh` | 识别语言 |
+| `ASR_TIMEOUT_SECONDS` | `180` | 云端 ASR 请求超时 |
+| `ASR_DEVICE` / `ASR_COMPUTE_TYPE` | `cpu` / `int8` | 本地 faster-whisper 设备与精度 |
+| `ASR_MODEL_DIR` | `/models/whisper` | 本地模型缓存目录（Compose 卷 `asr_models`） |
+| `AUDIO_STORAGE_DIR` | `/data/audio` | 加密音频私有目录（Compose 卷 `audio_data`） |
+| `AUDIO_ENCRYPTION_KEY` | 占位符 | Fernet 密钥；占位符/空时从 `JWT_SECRET` 派生本地密钥 |
+| `AUDIO_MAX_BYTES` | `20971520` | 单次录音上传上限（20MB） |
 
 所有密钥只放在本地 `.env`，仓库只保留 `.env.example`。
 
@@ -381,4 +414,6 @@ npm run dev
 - 教师只能访问本班聚合数据；个人资料、面试会话与回放均执行归属校验，教师访问学生面试/回放返回 403
 - 管理端 CRUD/导入全部要求 admin 角色，批量导入先全量校验再写入，避免部分成功
 - 面试决策与原因写入 `audit_logs`，包含覆盖率、要点命中/缺失、来源与检索片段 ID，不记录明文密码
+- 录音前必须明确授权（`consent_audio=true` 才处理）；音频使用 Fernet（AES）加密存放于私有卷，不在静态目录暴露；回放只允许本人鉴权访问，教师与其他账号返回 403
+- ASR 关闭或异常时不保存音频，自动切换文字作答并在会话/前端明确提示
 - 演示账号密码仅用于本地验收，部署前必须关闭种子并修改

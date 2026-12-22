@@ -9,7 +9,7 @@ class Settings(BaseSettings):
 
     app_name: str = "大学生模拟面试智能评估与闭环反馈系统"
     app_env: str = "development"
-    app_version: str = "0.4.0"
+    app_version: str = "0.5.0"
     cors_origins: str = "http://localhost:3000"
     database_url: str = (
         "postgresql+asyncpg://postgres:mock_interview_dev_password@localhost:5433/mock_interview"
@@ -33,6 +33,19 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-chat"
     deepseek_timeout_seconds: int = Field(default=30, ge=5, le=120)
     deepseek_temperature: float = Field(default=0.1, ge=0, le=1)
+
+    asr_mode: str = "disabled"
+    asr_model: str = "small"
+    asr_base_url: str = ""
+    asr_api_key: str = ""
+    asr_language: str = "zh"
+    asr_timeout_seconds: int = Field(default=180, ge=10, le=600)
+    asr_device: str = "cpu"
+    asr_compute_type: str = "int8"
+    asr_model_dir: str = "/models/whisper"
+    audio_storage_dir: str = "/data/audio"
+    audio_encryption_key: str = ""
+    audio_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
 
     @property
     def cors_origins_list(self) -> list[str]:

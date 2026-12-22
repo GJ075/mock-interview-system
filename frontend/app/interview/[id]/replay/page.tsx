@@ -46,6 +46,76 @@ function formatDate(value: string | null): string {
       });
 }
 
+function formatNumber(value: number | null | undefined, digits = 1): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
+}
+
+function formatPercent(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${(value * 100).toFixed(1)}%`
+    : "—";
+}
+
+function VoiceAudioPlayer({
+  token,
+  sessionId,
+  turnId,
+}: {
+  token: string;
+  sessionId: number;
+  turnId: number;
+}) {
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [playerError, setPlayerError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioUrl) {
+        URL.revokeObjectURL(audioUrl);
+      }
+    };
+  }, [audioUrl]);
+
+  async function loadAudio() {
+    if (loading || audioUrl) {
+      return;
+    }
+    setLoading(true);
+    setPlayerError(null);
+    try {
+      const blob = await api.turnAudio(token, sessionId, turnId);
+      setAudioUrl(URL.createObjectURL(blob));
+    } catch (err) {
+      setPlayerError(err instanceof ApiError ? err.message : "加载录音失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="mt-3">
+      {audioUrl ? (
+        <audio controls autoPlay src={audioUrl} className="w-full" />
+      ) : (
+        <button
+          type="button"
+          onClick={loadAudio}
+          disabled={loading}
+          className="rounded-sm border border-[#173f33]/20 bg-[#fdfbf7] px-4 py-2 text-xs font-medium text-[#33473d] transition hover:border-[#173f33]/40 disabled:opacity-60"
+        >
+          {loading ? "正在解密加载录音…" : "播放本题录音"}
+        </button>
+      )}
+      {playerError && (
+        <p role="alert" className="mt-2 text-xs text-[#8f3523]">
+          {playerError}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function InterviewReplayPage() {
   const params = useParams<{ id: string }>();
   const sessionId = Number(params.id);
@@ -298,6 +368,54 @@ export default function InterviewReplayPage() {
                     {turn.answer_text ?? "未作答"}
                   </p>
                 </div>
+
+                {turn.has_audio && turn.speech_features && (
+                  <div className="mt-3 rounded-xl border border-[#173f33]/10 bg-[#f7f3ea] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#33473d]">
+                        语音转写与表达特征（原始特征值）
+                      </p>
+                      <span className="text-[11px] text-[#87938b]">
+                        来源：{turn.speech_features.asr_provider ?? "asr"} ·{" "}
+                        {turn.speech_features.asr_model ?? "—"}
+                      </span>
+                    </div>
+                    {turn.asr_raw_text && turn.asr_raw_text !== turn.answer_text && (
+                      <p className="mt-2 rounded-sm bg-[#efe9dc] px-3 py-2 text-xs leading-6 text-[#6b6255]">
+                        原始转写：{turn.asr_raw_text}
+                      </p>
+                    )}
+                    <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                      {[
+                        [
+                          "语速",
+                          `${formatNumber(turn.speech_features.speech_rate_cpm)} 字/分`,
+                        ],
+                        [
+                          "停顿",
+                          `${formatNumber(turn.speech_features.pause_count ?? undefined, 0)} 次`,
+                        ],
+                        ["静默率", formatPercent(turn.speech_features.silence_ratio)],
+                        ["填充词", formatPercent(turn.speech_features.filler_ratio)],
+                        ["ASR 置信度", formatPercent(turn.asr_confidence)],
+                        ["录音时长", `${formatNumber(turn.speech_features.duration_sec)} 秒`],
+                      ].map(([label, value]) => (
+                        <div key={label} className="rounded-lg bg-[#fdfbf7] px-3 py-2">
+                          <p className="text-[10px] text-[#87938b]">{label}</p>
+                          <p className="mt-1 font-mono text-xs text-[#223c31]">{value}</p>
+                        </div>
+                      ))}
+                    </div>
+                    <VoiceAudioPlayer
+                      token={token}
+                      sessionId={replay.session_id}
+                      turnId={turn.id}
+                    />
+                    <p className="mt-2 text-[11px] leading-5 text-[#87938b]">
+                      表达 3 维分数将由阶段 5 评分引擎根据以上特征计算；当前仅展示可核查的原始特征值。
+                    </p>
+                  </div>
+                )}
 
                 {decision && (
                   <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#78847c]">

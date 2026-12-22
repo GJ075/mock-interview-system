@@ -40,6 +40,11 @@ class CurrentTurnOut(BaseModel):
     question_elapsed_seconds: int
     question_remaining_seconds: int
     is_over_question_limit: bool
+    answer_text: str | None = None
+    asr_raw_text: str | None = None
+    asr_confidence: float | None = None
+    speech_features: dict | None = None
+    has_audio: bool = False
 
 
 class SessionDetailOut(BaseModel):
@@ -91,6 +96,45 @@ class AnswerOut(BaseModel):
     message: str
 
 
+class VoiceAnswerOut(BaseModel):
+    turn_id: int
+    status: Literal["transcribed", "text_fallback"]
+    asr_status: Literal["ok", "degraded"]
+    asr_raw_text: str | None = None
+    asr_confidence: float | None = None
+    answer_text: str | None = None
+    speech_features: dict | None = None
+    duration_sec: float | None = None
+    consent_audio: bool
+    degraded: bool = False
+    fallback_mode: str | None = None
+    message: str
+    degraded_event: DegradedEventOut | None = None
+
+
+class ASRCorrectionRequest(BaseModel):
+    answer_text: str = Field(min_length=1, max_length=5000)
+    confirm: bool = True
+
+    @field_validator("answer_text")
+    @classmethod
+    def strip_answer(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("转写文本不能为空")
+        return stripped
+
+
+class ASRCorrectionOut(BaseModel):
+    turn_id: int
+    status: str
+    answer_text: str
+    asr_raw_text: str | None
+    speech_features: dict
+    was_corrected: bool
+    confirmed: bool
+
+
 class DecisionOut(BaseModel):
     action: DecisionAction
     reason: str
@@ -123,6 +167,9 @@ class ReplayTurnOut(BaseModel):
     answered_at: datetime | None
     decision: dict | None
     has_audio: bool = False
+    asr_raw_text: str | None = None
+    asr_confidence: float | None = None
+    speech_features: dict | None = None
 
 
 class ReplayOut(BaseModel):

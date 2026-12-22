@@ -294,7 +294,8 @@ class InterviewTurn(Base):
     __tablename__ = "interview_turns"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('asking', 'answered', 'scored')", name="ck_interview_turns_status"
+            "status IN ('asking', 'answered', 'scored', 'transcribed')",
+            name="ck_interview_turns_status",
         ),
         UniqueConstraint("session_id", "turn_index", name="uq_interview_turns_session_turn"),
         Index("ix_interview_turns_session_question", "session_id", "question_index"),
@@ -315,6 +316,7 @@ class InterviewTurn(Base):
     question_text: Mapped[str] = mapped_column(Text, nullable=False)
     answer_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     answer_audio_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    audio_mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     asr_raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     asr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     duration_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)

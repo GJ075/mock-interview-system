@@ -2,10 +2,12 @@ import json
 import math
 import random
 from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import AppError
 from app.db.models import (
     AuditLog,
@@ -19,6 +21,8 @@ from app.db.models import (
 )
 from app.schemas.common import SessionListOut, SessionSummary
 from app.schemas.interview import (
+    ASRCorrectionOut,
+    ASRCorrectionRequest,
     AnswerOut,
     AnswerRequest,
     CurrentTurnOut,
@@ -29,6 +33,15 @@ from app.schemas.interview import (
     ReplayTurnOut,
     SessionCreateRequest,
     SessionDetailOut,
+    VoiceAnswerOut,
+)
+from app.services.asr import ASRError, asr_client
+from app.services.audio_processing import AudioProcessingError, decoded_audio
+from app.services.audio_storage import (
+    AudioStorageError,
+    delete_audio,
+    load_decrypted_audio,
+    save_encrypted_audio,
 )
 from app.services.followup import (
     CoverageResult,
@@ -37,12 +50,23 @@ from app.services.followup import (
 )
 from app.services.knowledge import search_knowledge
 from app.services.llm import LLMError, llm_client
+from app.services.speech_features import build_speech_features, recompute_text_features
 
 CATEGORY_ORDER = ("tech", "project", "scenario", "behavior")
 DEFAULT_CATEGORY_RATIOS = {"tech": 0.4, "project": 0.3, "scenario": 0.2, "behavior": 0.1}
 DIFFICULTY_TARGET = {"easy": 2, "medium": 3, "hard": 4}
 DIFFICULTY_LABEL = {"easy": "简单", "medium": "适中", "hard": "困难"}
 MAX_FOLLOWUPS_PER_QUESTION = 2
+_ALLOWED_AUDIO_SUFFIXES = {".webm", ".ogg", ".wav", ".mp3", ".m4a", ".mp4", ".flac"}
+_AUDIO_SUFFIX_MIME = {
+    ".webm": "audio/webm",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".flac": "audio/flac",
+}
 
 
 def _utcnow() -> datetime:
@@ -248,10 +272,11 @@ def _build_detail(
 
     if session.status in {"in_progress", "created"} and turns:
         last_turn = turns[-1]
-        if last_turn.status == "asking":
+        if last_turn.status in {"asking", "transcribed"}:
             plan_item = plan[last_turn.question_index] if last_turn.question_index < len(plan) else {}
             per_question = _per_question_limit(session)
-            question_elapsed = max(0, int((now - last_turn.asked_at).total_seconds()))
+            elapsed_reference = last_turn.asked_at
+            question_elapsed = max(0, int((now - elapsed_reference).total_seconds()))
             followup_number = sum(
                 1
                 for turn in turns
@@ -275,6 +300,11 @@ def _build_detail(
                 question_elapsed_seconds=question_elapsed,
                 question_remaining_seconds=max(0, per_question - question_elapsed),
                 is_over_question_limit=question_elapsed > per_question,
+                answer_text=last_turn.answer_text,
+                asr_raw_text=last_turn.asr_raw_text,
+                asr_confidence=last_turn.asr_confidence,
+                speech_features=last_turn.speech_features,
+                has_audio=bool(last_turn.answer_audio_path),
             )
 
     degraded_events = [
@@ -304,7 +334,9 @@ def _build_detail(
         remaining_seconds=remaining,
         session_timed_out=session_timed_out,
         completed_main_questions=sum(
-            1 for turn in turns if not turn.is_followup and turn.answer_text is not None
+            1
+            for turn in turns
+            if not turn.is_followup and turn.status in {"answered", "scored"}
         ),
         followup_count=sum(1 for turn in turns if turn.is_followup),
         degraded_events=degraded_events,
@@ -654,8 +686,6 @@ def _decision_out(record: dict) -> DecisionOut:
 async def create_session(
     db: AsyncSession, user: User, payload: SessionCreateRequest
 ) -> SessionDetailOut:
-    if payload.mode == "voice":
-        raise AppError("VOICE_NOT_AVAILABLE", "语音作答将在阶段 4 开放，请使用文字模式", 400)
     if user.role != UserRole.student.value:
         raise AppError("FORBIDDEN", "仅学生账号可以创建模拟面试", 403)
 
@@ -681,7 +711,7 @@ async def create_session(
     session = InterviewSession(
         user_id=user.id,
         position_id=position.id,
-        mode="text",
+        mode=payload.mode,
         difficulty=payload.difficulty,
         question_count=payload.question_count,
         duration_limit=duration_limit,
@@ -720,6 +750,7 @@ async def create_session(
             "question_count": payload.question_count,
             "duration_limit": duration_limit,
             "interviewer_style": payload.interviewer_style,
+            "mode": payload.mode,
             "question_ids": [item["question_id"] for item in plan],
         },
     )
@@ -789,6 +820,8 @@ async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut
     last_turn = turns[-1]
     if last_turn.status == "asking":
         raise AppError("ANSWER_REQUIRED", "请先提交当前题目的回答", 409)
+    if last_turn.status == "transcribed":
+        raise AppError("ASR_CONFIRM_REQUIRED", "请先确认或修正语音转写文本", 409)
     if last_turn.decision is not None or last_turn.answer_text is None:
         raise AppError("NEXT_ALREADY_PROCESSED", "当前回答已处理，请刷新面试状态", 409)
 
@@ -1014,6 +1047,9 @@ async def get_replay(db: AsyncSession, session_id: int, user: User) -> ReplayOut
                 answered_at=turn.answered_at,
                 decision=turn.decision,
                 has_audio=bool(turn.answer_audio_path),
+                asr_raw_text=turn.asr_raw_text,
+                asr_confidence=turn.asr_confidence,
+                speech_features=turn.speech_features,
             )
             for turn in turns
         ],
@@ -1069,3 +1105,246 @@ async def list_user_sessions(
         for session, position in rows
     ]
     return SessionListOut(items=items, total=len(items))
+
+
+def _normalize_audio_type(content_type: str, filename: str) -> str:
+    base_mime = (content_type or "").split(";")[0].strip().lower()
+    suffix = Path(filename or "").suffix.lower()
+    if base_mime.startswith("audio/"):
+        return base_mime
+    if base_mime in {"application/ogg", "video/webm"}:
+        return "audio/ogg" if base_mime == "application/ogg" else "audio/webm"
+    if suffix in _ALLOWED_AUDIO_SUFFIXES:
+        return _AUDIO_SUFFIX_MIME[suffix]
+    raise AppError("UNSUPPORTED_AUDIO_TYPE", "不支持的音频格式，请使用 WebM/OGG/WAV/MP3/M4A", 400)
+
+
+async def submit_voice_answer(
+    db: AsyncSession,
+    session_id: int,
+    user: User,
+    *,
+    audio_bytes: bytes,
+    filename: str,
+    content_type: str,
+    consent_audio: bool,
+) -> VoiceAnswerOut:
+    session = await _load_session_for_user(db, session_id, user)
+    if session.mode != "voice":
+        raise AppError("MODE_NOT_VOICE", "当前面试不是语音作答模式", 400)
+    if session.status != "in_progress":
+        raise AppError("SESSION_NOT_IN_PROGRESS", "面试不在进行中", 409)
+
+    if not consent_audio:
+        await _audit(
+            db,
+            user.id,
+            "audio_consent_denied",
+            {"session_id": session.id, "reason": "consent_required"},
+        )
+        await db.commit()
+        raise AppError(
+            "AUDIO_CONSENT_REQUIRED",
+            "录音前必须明确授权，未授权不能上传或处理录音",
+            403,
+        )
+
+    turns = await _get_turns(db, session.id)
+    if not turns or turns[-1].status != "asking":
+        raise AppError("NO_PENDING_QUESTION", "当前没有等待语音回答的题目", 409)
+    turn = turns[-1]
+
+    if not audio_bytes:
+        raise AppError("EMPTY_AUDIO", "录音内容为空", 400)
+    if len(audio_bytes) > settings.audio_max_bytes:
+        raise AppError("AUDIO_TOO_LARGE", "录音文件过大，请缩短单题录音时长", 413)
+    normalized_mime = _normalize_audio_type(content_type, filename)
+    now = _utcnow()
+
+    try:
+        with decoded_audio(audio_bytes, filename, normalized_mime) as (wav_path, stats):
+            try:
+                asr_result = await asr_client.transcribe(
+                    audio_bytes, wav_path, filename, normalized_mime
+                )
+            except ASRError:
+                _add_degraded(
+                    session,
+                    "asr",
+                    "asr_unavailable",
+                    "语音识别服务不可用，已自动切换为文字作答，请直接输入回答。",
+                )
+                session.updated_at = now
+                await _audit(
+                    db,
+                    user.id,
+                    "asr_degraded",
+                    {
+                        "session_id": session.id,
+                        "turn_id": turn.id,
+                        "reason": "asr_unavailable",
+                        "asr_mode": asr_client.mode,
+                        "fallback_mode": "text",
+                    },
+                )
+                await db.commit()
+                event = next(
+                    (
+                        item
+                        for item in (session.degraded_events or [])
+                        if item.get("stage") == "asr" and item.get("reason") == "asr_unavailable"
+                    ),
+                    None,
+                )
+                return VoiceAnswerOut(
+                    turn_id=turn.id,
+                    status="text_fallback",
+                    asr_status="degraded",
+                    consent_audio=True,
+                    degraded=True,
+                    fallback_mode="text",
+                    message="语音识别服务不可用，已自动切换为文字作答，请直接输入回答。",
+                    degraded_event=DegradedEventOut(**event) if event else None,
+                )
+            features = build_speech_features(
+                stats,
+                asr_result.text,
+                asr_result.confidence,
+                asr_result.provider,
+                asr_result.model,
+            )
+    except AudioProcessingError as exc:
+        raise AppError("INVALID_AUDIO", str(exc), 400) from None
+
+    try:
+        audio_filename = save_encrypted_audio(audio_bytes)
+    except AudioStorageError:
+        raise AppError("AUDIO_STORAGE_ERROR", "录音保存失败", 500) from None
+
+    per_question = _per_question_limit(session)
+    question_elapsed = max(0, int((now - turn.asked_at).total_seconds()))
+    total_elapsed = _session_elapsed(session, now)
+
+    turn.answer_audio_path = audio_filename
+    turn.audio_mime_type = normalized_mime
+    turn.consent_audio = True
+    turn.asr_raw_text = asr_result.text
+    turn.asr_confidence = asr_result.confidence
+    turn.duration_sec = int(round(stats.duration_sec))
+    turn.speech_features = features
+    turn.answer_text = asr_result.text
+    turn.status = "transcribed"
+    turn.is_timeout = question_elapsed > per_question or total_elapsed > session.duration_limit
+    turn.answered_at = None
+    turn.decision = None
+    session.updated_at = now
+
+    await _audit(
+        db,
+        user.id,
+        "audio_upload",
+        {
+            "session_id": session.id,
+            "turn_id": turn.id,
+            "consent_audio": True,
+            "audio_bytes": len(audio_bytes),
+            "duration_sec": features["duration_sec"],
+            "speech_rate_cpm": features["speech_rate_cpm"],
+            "asr_provider": asr_result.provider,
+            "asr_model": asr_result.model,
+            "asr_confidence": asr_result.confidence,
+            "is_timeout": turn.is_timeout,
+            "speech_features": features,
+        },
+    )
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        delete_audio(audio_filename)
+        raise AppError("AUDIO_SAVE_FAILED", "语音回答保存失败", 500) from None
+
+    await db.refresh(turn)
+    return VoiceAnswerOut(
+        turn_id=turn.id,
+        status="transcribed",
+        asr_status="ok",
+        asr_raw_text=turn.asr_raw_text,
+        asr_confidence=turn.asr_confidence,
+        answer_text=turn.answer_text,
+        speech_features=turn.speech_features,
+        duration_sec=float((turn.speech_features or {}).get("duration_sec", 0.0)),
+        consent_audio=True,
+        degraded=False,
+        message="转写完成，请核对或修正后确认提交",
+    )
+
+
+async def correct_asr(
+    db: AsyncSession,
+    session_id: int,
+    turn_id: int,
+    user: User,
+    payload: ASRCorrectionRequest,
+) -> ASRCorrectionOut:
+    session = await _load_session_for_user(db, session_id, user)
+    if session.status != "in_progress":
+        raise AppError("SESSION_NOT_IN_PROGRESS", "面试不在进行中", 409)
+
+    turn = await db.get(InterviewTurn, turn_id)
+    if turn is None or turn.session_id != session.id:
+        raise AppError("TURN_NOT_FOUND", "问答记录不存在", 404)
+    if turn.status != "transcribed":
+        raise AppError("TURN_NOT_TRANSCRIBED", "当前问答不在待确认转写状态", 409)
+
+    original_text = (turn.asr_raw_text or "").strip()
+    corrected_text = payload.answer_text
+    was_corrected = corrected_text != original_text
+    features = recompute_text_features(
+        turn.speech_features or {}, corrected_text, original_text
+    )
+    now = _utcnow()
+    turn.answer_text = corrected_text
+    turn.speech_features = features
+    if payload.confirm:
+        turn.status = "answered"
+        turn.answered_at = now
+    session.updated_at = now
+    await _audit(
+        db,
+        user.id,
+        "asr_correction",
+        {
+            "session_id": session.id,
+            "turn_id": turn.id,
+            "was_corrected": was_corrected,
+            "confirmed": payload.confirm,
+            "answer_length": len(corrected_text),
+            "speech_rate_cpm": features.get("speech_rate_cpm"),
+        },
+    )
+    await db.commit()
+    await db.refresh(turn)
+    return ASRCorrectionOut(
+        turn_id=turn.id,
+        status=turn.status,
+        answer_text=turn.answer_text or corrected_text,
+        asr_raw_text=turn.asr_raw_text,
+        speech_features=turn.speech_features or features,
+        was_corrected=was_corrected,
+        confirmed=payload.confirm,
+    )
+
+
+async def get_turn_audio(
+    db: AsyncSession, session_id: int, turn_id: int, user: User
+) -> tuple[bytes, str]:
+    session = await _load_session_for_user(db, session_id, user)
+    turn = await db.get(InterviewTurn, turn_id)
+    if turn is None or turn.session_id != session.id or not turn.answer_audio_path:
+        raise AppError("AUDIO_NOT_FOUND", "该轮没有可播放的录音", 404)
+    try:
+        audio_bytes = load_decrypted_audio(turn.answer_audio_path)
+    except AudioStorageError:
+        raise AppError("AUDIO_UNAVAILABLE", "录音文件不可用", 404) from None
+    return audio_bytes, turn.audio_mime_type or "audio/webm"

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 import { SiteHeader } from "@/components/SiteHeader";
 import { api, ApiError, DecisionInfo, SessionDetail } from "@/lib/api";
@@ -28,6 +28,16 @@ function formatClock(totalSeconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+function formatNumber(value: number | null | undefined, digits = 1): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
+}
+
+function formatPercent(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${(value * 100).toFixed(1)}%`
+    : "—";
+}
+
 export default function InterviewSessionPage() {
   const params = useParams<{ id: string }>();
   const sessionId = Number(params.id);
@@ -42,6 +52,22 @@ export default function InterviewSessionPage() {
   const [lastDecision, setLastDecision] = useState<DecisionInfo | null>(null);
   const [sessionRemaining, setSessionRemaining] = useState(0);
   const [questionRemaining, setQuestionRemaining] = useState(0);
+  const [modeFallback, setModeFallback] = useState(false);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [consentGranted, setConsentGranted] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [transcript, setTranscript] = useState("");
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordStartedAtRef = useRef<number>(0);
+  const uploadInProgressRef = useRef(false);
 
   function syncTimers(detail: SessionDetail) {
     setSessionRemaining(detail.status === "in_progress" ? detail.remaining_seconds : 0);
@@ -101,6 +127,49 @@ export default function InterviewSessionPage() {
     return () => window.clearInterval(timer);
   }, [session?.id, session?.status, session?.current_turn?.id]);
 
+  useEffect(() => {
+    const turn = session?.current_turn;
+    if (turn && turn.status === "transcribed") {
+      setTranscript(turn.answer_text ?? turn.asr_raw_text ?? "");
+    } else {
+      setTranscript("");
+    }
+    setConsentGranted(false);
+    setModeFallback(false);
+    setMicError(null);
+    setAudioPreviewUrl((previous) => {
+      if (previous) {
+        URL.revokeObjectURL(previous);
+      }
+      return null;
+    });
+  }, [session?.current_turn?.id, session?.current_turn?.status]);
+
+  useEffect(() => {
+    if (recording && recordingSeconds >= 120) {
+      stopRecording();
+    }
+  }, [recording, recordingSeconds]);
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current) {
+        mediaRecorderRef.current.onstop = null;
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // recorder may already be inactive
+        }
+      }
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
+    };
+  }, []);
+
   async function refreshSession(authToken: string) {
     try {
       const detail = await api.session(authToken, sessionId);
@@ -126,6 +195,232 @@ export default function InterviewSessionPage() {
       setNotice("已同步最新面试状态");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "刷新状态失败");
+    }
+  }
+
+  function stopTracks() {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  }
+
+  function stopRecording() {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
+    }
+    stopTracks();
+  }
+
+  async function startRecording() {
+    if (!token || !session || recording || voiceBusy) {
+      return;
+    }
+    setMicError(null);
+    setError(null);
+    setNotice(null);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setMicError("当前浏览器不支持录音，请改用文字作答。");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      mediaStreamRef.current = stream;
+      const candidates = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/ogg;codecs=opus",
+        "audio/mp4",
+      ];
+      const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      chunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          chunksRef.current.push(event.data);
+        }
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        const seconds = Math.max(
+          1,
+          Math.round((Date.now() - recordStartedAtRef.current) / 1000),
+        );
+        chunksRef.current = [];
+        mediaRecorderRef.current = null;
+        stopTracks();
+        setRecording(false);
+        setRecordingSeconds(0);
+        if (blob.size > 0) {
+          void uploadVoice(blob, seconds);
+        }
+      };
+      recorder.onerror = () => {
+        stopTracks();
+        mediaRecorderRef.current = null;
+        setRecording(false);
+        setRecordingSeconds(0);
+        setMicError("录音过程出现错误，请重试或改用文字作答。");
+      };
+      recordStartedAtRef.current = Date.now();
+      setRecordingSeconds(0);
+      setRecording(true);
+      recorder.start(250);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((value) => value + 1);
+      }, 1000);
+    } catch {
+      stopTracks();
+      mediaRecorderRef.current = null;
+      setRecording(false);
+      setRecordingSeconds(0);
+      setMicError("无法访问麦克风，请检查浏览器录音权限或设备；也可以改用文字作答。");
+    }
+  }
+
+  function handleRequestRecord() {
+    if (!currentTurn || recording || voiceBusy || submitting) {
+      return;
+    }
+    if (!consentGranted) {
+      setConsentOpen(true);
+      return;
+    }
+    void startRecording();
+  }
+
+  function handleConsentAgree() {
+    setConsentOpen(false);
+    setConsentGranted(true);
+    void startRecording();
+  }
+
+  async function uploadVoice(blob: Blob, seconds: number) {
+    if (!token || !session || uploadInProgressRef.current) {
+      return;
+    }
+    uploadInProgressRef.current = true;
+    setVoiceBusy(true);
+    setError(null);
+    setNotice("正在上传录音并转写，请稍候…");
+    try {
+      const result = await api.submitVoiceAnswer(token, session.id, blob, seconds, true);
+      if (result.degraded && result.fallback_mode === "text") {
+        setModeFallback(true);
+        setNotice(result.message);
+        try {
+          await refreshSession(token);
+        } catch {
+          // session refresh is best-effort; fallback UI still works
+        }
+        return;
+      }
+      setTranscript(result.answer_text ?? result.asr_raw_text ?? "");
+      await refreshSession(token);
+      setNotice("转写完成，请核对或修正后确认提交");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearStoredToken();
+        setToken(null);
+        return;
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        setError("当前题目状态已变化，已为你刷新到最新状态");
+        try {
+          await refreshSession(token);
+        } catch {
+          // ignore refresh errors after conflict
+        }
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : "上传录音失败，请重试或改用文字作答");
+    } finally {
+      uploadInProgressRef.current = false;
+      setVoiceBusy(false);
+    }
+  }
+
+  async function handleConfirmTranscript() {
+    if (!token || !session || !currentTurn || !transcript.trim() || submitting || voiceBusy) {
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    setLastDecision(null);
+    let confirmed = false;
+    try {
+      await api.correctAsr(token, session.id, currentTurn.id, transcript.trim(), true);
+      confirmed = true;
+      const result = await api.nextStep(token, session.id);
+      setSession(result.session);
+      syncTimers(result.session);
+      setLastDecision(result.decision);
+      setTranscript("");
+      setAudioPreviewUrl((previous) => {
+        if (previous) {
+          URL.revokeObjectURL(previous);
+        }
+        return null;
+      });
+      setNotice(
+        result.decision.action === "followup"
+          ? "面试官对你的回答进行了追问"
+          : result.decision.action === "next"
+            ? "已进入下一题"
+            : "面试已全部完成",
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearStoredToken();
+        setToken(null);
+        return;
+      }
+      if (confirmed) {
+        try {
+          await refreshSession(token);
+        } catch {
+          // ignore refresh errors after confirmation
+        }
+        setError("转写已确认，但获取下一步失败，请点击“刷新状态”重试");
+      } else {
+        setError(err instanceof ApiError ? err.message : "确认转写失败，请重试");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handlePlayRecording() {
+    if (!token || !session || !currentTurn || audioLoading) {
+      return;
+    }
+    setAudioLoading(true);
+    setError(null);
+    try {
+      const blob = await api.turnAudio(token, session.id, currentTurn.id);
+      setAudioPreviewUrl((previous) => {
+        if (previous) {
+          URL.revokeObjectURL(previous);
+        }
+        return URL.createObjectURL(blob);
+      });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "加载录音失败，请稍后重试");
+    } finally {
+      setAudioLoading(false);
     }
   }
 
@@ -367,6 +662,9 @@ export default function InterviewSessionPage() {
   }
 
   const currentTurn = session.current_turn;
+  const asrDegraded = degradedEvents.some((event) => event.stage === "asr");
+  const isVoiceMode = session.mode === "voice" && !modeFallback && !asrDegraded;
+  const features = currentTurn?.speech_features ?? null;
   const questionOver = Boolean(currentTurn) && questionRemaining <= 0;
   const sessionOver = sessionRemaining <= 0 || session.session_timed_out;
   const progressPercent = Math.min(
@@ -387,7 +685,13 @@ export default function InterviewSessionPage() {
           </h1>
           <p className="mt-2 text-sm text-[#637068]">
             {DIFFICULTY_LABEL[session.difficulty] ?? session.difficulty} 难度 ·{" "}
-            {session.interviewer_style}风格 · 文字作答 · 面试编号 #{session.id}
+            {session.interviewer_style}风格 ·{" "}
+            {session.mode === "voice"
+              ? isVoiceMode
+                ? "语音作答"
+                : "语音转文字兜底"
+              : "文字作答"}{" "}
+            · 面试编号 #{session.id}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -473,70 +777,292 @@ export default function InterviewSessionPage() {
                 </p>
               </div>
 
-              <form className="mt-7" onSubmit={handleSubmit}>
-                <div className="flex items-center justify-between">
-                  <label
-                    htmlFor="answer_text"
-                    className="text-sm font-medium text-[#33473d]"
-                  >
-                    你的回答
-                  </label>
-                  <span className="font-mono text-[11px] text-[#87938b]">
-                    {answer.length} / 5000
-                  </span>
-                </div>
-                <textarea
-                  id="answer_text"
-                  name="answer_text"
-                  rows={9}
-                  maxLength={5000}
-                  value={answer}
-                  onChange={(event) => setAnswer(event.target.value)}
-                  placeholder="建议先给结论，再说明原因和例子；如果涉及项目，请说明你的个人贡献与结果。"
-                  className="mt-2 w-full resize-y rounded-xl border border-[#173f33]/18 bg-[#fdfbf7] px-4 py-4 text-sm leading-7 text-[#17231e] outline-none transition placeholder:text-[#9a9f98] focus:border-[#2d6a55] focus:ring-2 focus:ring-[#2d6a55]/15"
-                />
-
-                {(questionOver || sessionOver) && (
-                  <div
-                    role="alert"
-                    className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm leading-6 text-[#8f3523]"
-                  >
-                    {sessionOver
-                      ? "整场面试时间已到：你仍可提交当前回答，提交后系统将结束本场面试并记录超时标记。"
-                      : "本题作答时间已超过建议时长：可以继续提交，系统会记录本题超时标记。"}
+              {isVoiceMode && currentTurn.status === "transcribed" ? (
+                <div className="mt-7 rounded-2xl border border-[#173f33]/12 bg-[#f7f3ea] p-5 sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[#223c31]">ASR 转写结果</p>
+                      <p className="mt-1 text-xs leading-6 text-[#78847c]">
+                        请核对转写文本，可修正专有名词、错别字或补充标点；确认后提交并进入追问判断。
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-[#dce8de] px-3 py-1 text-[11px] font-medium text-[#23604d]">
+                      待确认
+                    </span>
                   </div>
-                )}
 
-                {notice && (
-                  <p
-                    role="status"
-                    className="mt-3 rounded-sm border border-[#2d6a55]/20 bg-[#e4efe7] px-4 py-3 text-sm text-[#23604d]"
-                  >
-                    {notice}
-                  </p>
-                )}
-                {error && (
-                  <p
-                    role="alert"
-                    className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm text-[#8f3523]"
-                  >
-                    {error}
-                  </p>
-                )}
+                  <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                    {[
+                      ["语速", `${formatNumber(features?.speech_rate_cpm)} 字/分`],
+                      ["停顿", `${formatNumber(features?.pause_count ?? undefined, 0)} 次`],
+                      ["静默率", formatPercent(features?.silence_ratio)],
+                      ["填充词", formatPercent(features?.filler_ratio)],
+                      ["ASR 置信度", formatPercent(features?.asr_confidence)],
+                      ["录音时长", `${formatNumber(features?.duration_sec)} 秒`],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-lg bg-[#fdfbf7] px-3 py-2.5">
+                        <p className="text-[10px] text-[#87938b]">{label}</p>
+                        <p className="mt-1 font-mono text-xs text-[#223c31]">{value}</p>
+                      </div>
+                    ))}
+                  </div>
 
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-xs leading-6 text-[#87938b]">
-                    提交后系统会判断追问、换题或结束；刷新页面会恢复到当前待答题。
+                  {currentTurn.asr_raw_text &&
+                    currentTurn.asr_raw_text !== transcript && (
+                      <p className="mt-3 rounded-sm bg-[#efe9dc] px-3 py-2 text-xs leading-6 text-[#6b6255]">
+                        原始转写：{currentTurn.asr_raw_text}
+                      </p>
+                    )}
+
+                  <div className="mt-4 flex items-center justify-between">
+                    <label
+                      htmlFor="voice_transcript"
+                      className="text-sm font-medium text-[#33473d]"
+                    >
+                      转写文本（可修正）
+                    </label>
+                    <span className="font-mono text-[11px] text-[#87938b]">
+                      {transcript.length} / 5000
+                    </span>
+                  </div>
+                  <textarea
+                    id="voice_transcript"
+                    name="voice_transcript"
+                    rows={7}
+                    maxLength={5000}
+                    value={transcript}
+                    onChange={(event) => setTranscript(event.target.value)}
+                    className="mt-2 w-full resize-y rounded-xl border border-[#173f33]/18 bg-[#fdfbf7] px-4 py-4 text-sm leading-7 text-[#17231e] outline-none transition focus:border-[#2d6a55] focus:ring-2 focus:ring-[#2d6a55]/15"
+                  />
+
+                  {(questionOver || sessionOver) && (
+                    <div
+                      role="alert"
+                      className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm leading-6 text-[#8f3523]"
+                    >
+                      {sessionOver
+                        ? "整场面试时间已到：确认提交后系统将结束本场面试并记录超时标记。"
+                        : "本题作答时间已超过建议时长：确认提交后会记录本题超时标记。"}
+                    </div>
+                  )}
+
+                  {notice && (
+                    <p
+                      role="status"
+                      className="mt-3 rounded-sm border border-[#2d6a55]/20 bg-[#e4efe7] px-4 py-3 text-sm text-[#23604d]"
+                    >
+                      {notice}
+                    </p>
+                  )}
+                  {error && (
+                    <p
+                      role="alert"
+                      className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm text-[#8f3523]"
+                    >
+                      {error}
+                    </p>
+                  )}
+
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleConfirmTranscript}
+                      disabled={submitting || voiceBusy || !transcript.trim()}
+                      className="rounded-sm bg-[#173f33] px-6 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {submitting ? "正在确认并生成下一步…" : "确认并提交"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePlayRecording}
+                      disabled={audioLoading}
+                      className="rounded-sm border border-[#173f33]/20 px-5 py-3 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/40 disabled:opacity-60"
+                    >
+                      {audioLoading ? "正在加载录音…" : "播放我的录音"}
+                    </button>
+                    {currentTurn.asr_raw_text &&
+                      currentTurn.asr_raw_text !== transcript && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTranscript(currentTurn.asr_raw_text ?? transcript)
+                          }
+                          className="px-2 py-2 text-xs font-medium text-[#526158] hover:text-[#173f33]"
+                        >
+                          恢复原始转写
+                        </button>
+                      )}
+                  </div>
+
+                  {audioPreviewUrl && (
+                    <audio controls src={audioPreviewUrl} className="mt-3 w-full" />
+                  )}
+                  <p className="mt-3 text-[11px] leading-5 text-[#87938b]">
+                    修正后，语速与填充词等文本特征会按修正文本重新计算；停顿、静默率与 ASR 置信度保留自原录音。
                   </p>
-                  <button
-                    type="submit"
-                    disabled={submitting || !answer.trim()}
-                    className="rounded-sm bg-[#173f33] px-7 py-3.5 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443] disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {submitting ? "正在提交并生成下一步…" : "提交回答"}
-                  </button>
                 </div>
-              </form>
+              ) : isVoiceMode ? (
+                <div className="mt-7 rounded-2xl border border-[#173f33]/12 bg-[#f7f3ea] p-5 sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[#223c31]">语音作答</p>
+                      <p className="mt-1 text-xs leading-6 text-[#78847c]">
+                        录音前需明确授权；录音仅用于本题转写与表达特征分析，加密存储，仅你本人可回放，教师不可访问。
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-[#e4e6f2] px-3 py-1 text-[11px] font-medium text-[#3e4a78]">
+                      ASR + 表达特征
+                    </span>
+                  </div>
+
+                  <div className="mt-5 flex flex-wrap items-center gap-4">
+                    {recording ? (
+                      <button
+                        type="button"
+                        onClick={stopRecording}
+                        disabled={voiceBusy}
+                        className="inline-flex items-center gap-2 rounded-sm bg-[#a23f2b] px-6 py-3 text-sm font-medium text-[#fdf8f3] transition hover:bg-[#8f3523] disabled:opacity-60"
+                      >
+                        停止并上传
+                        <span className="font-mono">{formatClock(recordingSeconds)}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleRequestRecord}
+                        disabled={voiceBusy || submitting}
+                        className="rounded-sm bg-[#173f33] px-6 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443] disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {voiceBusy ? "正在上传并转写…" : "开始录音"}
+                      </button>
+                    )}
+                    {recording && (
+                      <span className="flex items-center gap-2 text-sm text-[#a23f2b]">
+                        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#b44b37]" />
+                        正在录音… 最长 120 秒
+                      </span>
+                    )}
+                    {!recording && !voiceBusy && (
+                      <span className="text-xs leading-6 text-[#87938b]">
+                        点击开始录音会先弹出授权确认；停止后自动上传并转写。
+                      </span>
+                    )}
+                  </div>
+
+                  {micError && (
+                    <div
+                      role="alert"
+                      className="mt-4 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm leading-6 text-[#8f3523]"
+                    >
+                      <p>{micError}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModeFallback(true);
+                          setMicError(null);
+                          setError(null);
+                        }}
+                        className="mt-2 font-medium underline underline-offset-2"
+                      >
+                        改用文字作答
+                      </button>
+                    </div>
+                  )}
+                  {notice && (
+                    <p
+                      role="status"
+                      className="mt-3 rounded-sm border border-[#2d6a55]/20 bg-[#e4efe7] px-4 py-3 text-sm text-[#23604d]"
+                    >
+                      {notice}
+                    </p>
+                  )}
+                  {error && (
+                    <p
+                      role="alert"
+                      className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm text-[#8f3523]"
+                    >
+                      {error}
+                    </p>
+                  )}
+
+                  <p className="mt-4 text-[11px] leading-5 text-[#87938b]">
+                    转写完成后可修正文本再确认提交；识别服务不可用时会自动切换为文字作答并保留降级提示。
+                  </p>
+                </div>
+              ) : (
+                <form className="mt-7" onSubmit={handleSubmit}>
+                  {session.mode === "voice" && (asrDegraded || modeFallback) && (
+                    <p
+                      role="status"
+                      className="mb-4 rounded-sm border border-[#a24c2f]/25 bg-[#f8ece5] px-4 py-3 text-sm leading-6 text-[#7d4b3d]"
+                    >
+                      语音识别服务不可用，当前已自动切换为文字作答，请直接输入回答；本次不会保存录音文件。
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="answer_text"
+                      className="text-sm font-medium text-[#33473d]"
+                    >
+                      你的回答{session.mode === "voice" ? "（文字兜底）" : ""}
+                    </label>
+                    <span className="font-mono text-[11px] text-[#87938b]">
+                      {answer.length} / 5000
+                    </span>
+                  </div>
+                  <textarea
+                    id="answer_text"
+                    name="answer_text"
+                    rows={9}
+                    maxLength={5000}
+                    value={answer}
+                    onChange={(event) => setAnswer(event.target.value)}
+                    placeholder="建议先给结论，再说明原因和例子；如果涉及项目，请说明你的个人贡献与结果。"
+                    className="mt-2 w-full resize-y rounded-xl border border-[#173f33]/18 bg-[#fdfbf7] px-4 py-4 text-sm leading-7 text-[#17231e] outline-none transition placeholder:text-[#9a9f98] focus:border-[#2d6a55] focus:ring-2 focus:ring-[#2d6a55]/15"
+                  />
+
+                  {(questionOver || sessionOver) && (
+                    <div
+                      role="alert"
+                      className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm leading-6 text-[#8f3523]"
+                    >
+                      {sessionOver
+                        ? "整场面试时间已到：你仍可提交当前回答，提交后系统将结束本场面试并记录超时标记。"
+                        : "本题作答时间已超过建议时长：可以继续提交，系统会记录本题超时标记。"}
+                    </div>
+                  )}
+
+                  {notice && (
+                    <p
+                      role="status"
+                      className="mt-3 rounded-sm border border-[#2d6a55]/20 bg-[#e4efe7] px-4 py-3 text-sm text-[#23604d]"
+                    >
+                      {notice}
+                    </p>
+                  )}
+                  {error && (
+                    <p
+                      role="alert"
+                      className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm text-[#8f3523]"
+                    >
+                      {error}
+                    </p>
+                  )}
+
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs leading-6 text-[#87938b]">
+                      提交后系统会判断追问、换题或结束；刷新页面会恢复到当前待答题。
+                    </p>
+                    <button
+                      type="submit"
+                      disabled={submitting || !answer.trim()}
+                      className="rounded-sm bg-[#173f33] px-7 py-3.5 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {submitting ? "正在提交并生成下一步…" : "提交回答"}
+                    </button>
+                  </div>
+                </form>
+              )}
             </section>
           ) : (
             <section className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-8 text-center shadow-paper">
@@ -654,6 +1180,55 @@ export default function InterviewSessionPage() {
           </p>
         </aside>
       </div>
+
+      {consentOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#17231e]/45 px-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="audio-consent-title"
+            className="w-full max-w-lg rounded-2xl border border-[#173f33]/15 bg-[#fbf9f4] p-6 shadow-2xl sm:p-8"
+          >
+            <p className="text-[11px] font-semibold tracking-[0.2em] text-[#a24c2f]">
+              AUDIO CONSENT
+            </p>
+            <h2
+              id="audio-consent-title"
+              className="mt-2 font-display text-3xl text-[#17231e]"
+            >
+              录音授权确认
+            </h2>
+            <div className="mt-4 space-y-3 text-sm leading-7 text-[#526158]">
+              <p>
+                本次录音仅用于本场模拟面试的语音转写与表达特征分析（语速、停顿、静默率、填充词比例、ASR
+                置信度等）。
+              </p>
+              <p>
+                录音文件将加密后存放在私有目录，仅你本人登录后可回放；教师与其他账号无法访问个人音频。删除能力将在系统管理阶段提供。
+              </p>
+              <p className="font-medium text-[#33473d]">
+                未授权不会开始录音，也不会保存或处理任何音频。是否同意并开始录音？
+              </p>
+            </div>
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setConsentOpen(false)}
+                className="rounded-sm border border-[#173f33]/20 px-5 py-2.5 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/40"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConsentAgree}
+                className="rounded-sm bg-[#173f33] px-5 py-2.5 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
+              >
+                同意并开始录音
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>,
   );
 }
