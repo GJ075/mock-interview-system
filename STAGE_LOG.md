@@ -191,3 +191,17 @@
   - 局限：本机 `.env` 的 `DEEPSEEK_API_KEY` 仍为占位符，**“真实 Key 下报告为 LLM 生成且引用具体要点”的真实云端调用验收未完成**；已通过本地 OpenAI 兼容 Mock 服务验证提示词输入（含逐题 evidence 与要点命中）、JSON 校验、引用具体要点、审计与降级全部代码路径，配置真实 Key 后需按 README 步骤复验。
 - commit 哈希：`0a6b9a38364ff007ff158b546c4d721b39a65af6`（`fix: 报告反馈 接入LLM生成亮点不足建议并标注生成方式`；阶段日志随本次独立提交记录）
 - 遗留问题：真实 DeepSeek Key 缺失导致真实云端报告反馈生成未实测；历史已生成报告无 `feedback_generation` 元数据，页面/导出按 `template/legacy_template` 标注。
+
+
+## P0-6 管理后台 CRUD 前端 — 2026-12-22
+- 改动文件：`backend/app/api/positions.py`、`backend/app/api/admin_content.py`、`backend/app/schemas/catalog.py`、`backend/app/schemas/positions.py`（新增）、`frontend/lib/api.ts`、`frontend/components/AdminNav.tsx`（新增）、`frontend/components/AdminShell.tsx`（新增）、`frontend/app/admin/page.tsx`、`frontend/app/admin/positions/page.tsx`（新增）、`frontend/app/admin/questions/page.tsx`（新增）、`frontend/app/admin/knowledge/page.tsx`（新增）、`frontend/app/admin/resources/page.tsx`（新增）、`frontend/app/positions/page.tsx`、`frontend/app/me/page.tsx`
+- 改动内容：新增管理后台导航 `AdminNav` 与统一管理员鉴权外壳 `AdminShell`，系统管理入口接入岗位管理、题库管理、知识库管理、资源管理四个页面；岗位管理支持新建/启用停用/删除岗位、新建/删除技能节点、手动添加能力维度及“一键补齐标准 7 维”；题库管理支持按岗位/类别筛选、手动新增/编辑/删除题目、JSON（粘贴/文件）与 CSV（粘贴/文件）批量导入；知识库管理支持按岗位查看文档与切片数、导入/覆盖导入（真实向量化）、删除文档；资源管理支持按岗位查看、新增/编辑/删除资源并选择知识点/面试题/沟通技巧与外部 URL。后端新增 `GET /api/v1/positions/overview` 返回可见岗位真实汇总计数，新增 `GET /api/v1/admin/knowledge`（文档列表含切片数）与 `DELETE /api/v1/admin/knowledge/{doc_id}`，扩展 `KnowledgeDocAdminOut` schema；`api.ts` 封装上述全部管理端 CRUD/导入/知识库接口与类型；`/positions` 页面删除“2 个岗位 / 52 个技能节点 / 60 道题 / 106 个知识片段”硬编码徽章，改为展示 overview 真实计数并更新管理端提示；`/me` 目标岗位由数字输入框改为从真实岗位列表加载的下拉框，意向岗位展示真实岗位名称。
+- 验收结果：
+  - 构建与页面：`docker compose build api web` 成功（Next.js 构建包含新增 `/admin/positions`、`/admin/questions`、`/admin/knowledge`、`/admin/resources` 4 个路由），重建 api/web 后 `/health` 200、前端 200。
+  - 前端配置第三岗位并完成面试（全程使用前端页面，不调用 Swagger、不改代码）：管理员在 `/admin/positions` 通过表单新建岗位 `data_analyst_p06`「数据分析工程师（P0-6演示）」（id=5），添加技能节点「数据分析基础」（id=57，权重 1），点击「一键补齐标准 7 维」写入 7 个能力维度（权重合计 1.00）；在 `/admin/questions` 切换到该岗位，通过 JSON 文本框导入 1 题（id=66），通过 CSV 文本框导入 1 题（id=67），均提示导入成功且列表计数 2 题；在 `/admin/knowledge` 切换到该岗位，导入知识文档《数据分析基础概念与流程》（doc id=88，切片 1，向量模型 `BAAI/bge-m3`，真实向量化）；在 `/admin/resources` 新增沟通技巧资源「数据分析面试结论表达清单」（id=62，URL `https://www.themuse.com/advice/star-interview-method`），列表显示知识点 0 · 面试题 0 · 沟通技巧 1。
+  - 新学生注册（`p06.student.20261222@example.com`，user id=31）并登录，在 `/me` 通过下拉框将目标岗位选择为「数据分析工程师（P0-6演示）（data_analyst_p06）」并保存成功（页面意向岗位显示真实名称）；在 `/interview` 选择该第三岗位、题目数量 1、适中难度、文字作答开始面试（场次 #39），完成主问题 + 2 次追问作答（共 3 轮），页面显示面试完成并点击「生成评估报告」跳转 `/interview/39/report`（总分 58.6、等级合格、内容 4 维、表达 3 维标注无语音数据、降级说明完整），未出现错误提示。
+  - 真实计数与下拉验证：配置第三岗位后 `/positions` 徽章显示真实聚合“3 个岗位 / 53 个技能节点 / 62 道题 / 204 个知识片段”（与数据库 2 个种子岗位 + 第三岗位数据一致）；`/me` 目标岗位 `<select id="profile_target_position_id">` 选项包含“未选择 / Java 后端开发工程师 / Web 前端开发工程师 / 数据分析工程师（P0-6演示）”。
+  - 清理与删除验证：测试后学生账号在 `/me` 点击「删除我的面试数据」并确认，场次 #39 及其问答/报告/诊断/计划删除；管理员在 `/admin/positions` 点击第三岗位「删除」并确认，提示删除成功。数据库核对恢复为 `positions=['java_backend','web_frontend']`、`questions=60`、`chunks=203`、`docs=78`、`resources=60`、测试学生 user id=31 场次数 0；清理后页面控制台无错误。
+  - 边界说明：测试中 JSON/CSV 导入、知识点导入、资源新增、岗位/节点/能力模型创建及删除均通过前端表单完成；题库/资源/知识库的“编辑”按钮与更新接口已实现并封装，但本次浏览器验收未逐项走编辑保存（仅走新增与删除），需在后续验收中补测或按需复核。
+- commit 哈希：`a9aaffae25560161eab710e00547d0f652a0d101`（`fix: 管理后台 岗位题库知识库资源CRUD与真实计数`；阶段日志随本次独立提交记录）
+- 遗留问题：编辑保存路径（题库/资源/岗位状态切换等）已在代码中实现并通过构建，但浏览器验收以新增/导入/删除与第三岗位全流程为主，未逐项点测编辑保存；测试用第三岗位数据已清理，数据库恢复两岗位基线（测试学生账号保留、无面试数据）。
