@@ -462,7 +462,7 @@ export default function MePage() {
                 <label className="block text-sm font-medium text-[#33473d]">
                   目标岗位 ID
                   <span className="ml-2 text-xs font-normal text-[#87938b]">
-                    求职意向 · 岗位库将在阶段 2 接入
+                    求职意向 · 岗位库已接入（1 = Java 后端，2 = Web 前端）
                   </span>
                   <input
                     className={inputClass}
@@ -556,7 +556,7 @@ export default function MePage() {
           </section>
 
           <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-[#173f33]/10 pt-5 text-xs text-[#78847c]">
-            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 1 账号与 RBAC</span>
+            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 2 岗位题库与知识库</span>
             <span className="font-mono">FastAPI · JWT · PostgreSQL 16</span>
           </footer>
         </main>

@@ -1,0 +1,19 @@
+{
+  "position_code": "java_backend",
+  "questions": [
+    {
+      "skill_node_path": "并发编程/线程与锁",
+      "category": "tech",
+      "difficulty": 3,
+      "stem": "请说明 synchronized 与 ReentrantLock 的区别，并举例说明各自适用场景。",
+      "reference_points": [
+        "synchronized 由 JVM 管理，自动释放锁，支持锁升级",
+        "ReentrantLock 基于 AQS，支持可中断、超时、公平锁与多个 Condition",
+        "synchronized 代码简洁，ReentrantLock 更灵活但需要手动在 finally 中释放"
+      ],
+      "followup_hints": [
+        "什么场景必须使用 ReentrantLock 而不是 synchronized？"
+      ]
+    }
+  ]
+}

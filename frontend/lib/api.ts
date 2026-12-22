@@ -65,6 +65,60 @@ export type TeacherClassSummary = {
   major_breakdown: Record<string, number>;
 };
 
+export type Position = {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  tech_stack: string[];
+  interview_template: Record<string, unknown>;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SkillTreeNode = {
+  id: number;
+  name: string;
+  weight: number;
+  parent_id: number | null;
+  children: SkillTreeNode[];
+};
+
+export type SkillTree = {
+  position_id: number;
+  position_code: string;
+  position_name: string;
+  total_nodes: number;
+  tree: SkillTreeNode[];
+};
+
+export type CompetencyDimension = {
+  id: number;
+  position_id: number;
+  dimension: string;
+  weight: number;
+  anchors: Record<string, string>;
+};
+
+export type KnowledgeChunkResult = {
+  chunk_id: number;
+  doc_id: number;
+  doc_title: string;
+  source: string;
+  chunk_index: number;
+  content: string;
+  similarity: number;
+  embedding_model: string;
+};
+
+export type KnowledgeSearchResponse = {
+  query: string;
+  position_id: number;
+  embedding_model: string;
+  results: KnowledgeChunkResult[];
+};
+
 type ErrorPayload = {
   code?: string;
   message?: string;
@@ -153,5 +207,28 @@ export const api = {
   },
   classSummary(token: string) {
     return request<TeacherClassSummary>("/api/v1/teacher/class-summary", {}, token);
+  },
+  positions(token: string) {
+    return request<Position[]>("/api/v1/positions", {}, token);
+  },
+  skillTree(token: string, positionId: number) {
+    return request<SkillTree>(`/api/v1/positions/${positionId}/skill-tree`, {}, token);
+  },
+  competency(token: string, positionId: number) {
+    return request<CompetencyDimension[]>(
+      `/api/v1/positions/${positionId}/competency`,
+      {},
+      token,
+    );
+  },
+  searchKnowledge(token: string, positionId: number, query: string, topK = 4) {
+    return request<KnowledgeSearchResponse>(
+      "/api/v1/knowledge/search",
+      {
+        method: "POST",
+        body: JSON.stringify({ position_id: positionId, query, top_k: topK }),
+      },
+      token,
+    );
   },
 };

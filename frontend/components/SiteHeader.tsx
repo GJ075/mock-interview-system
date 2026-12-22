@@ -25,6 +25,12 @@ export function SiteHeader() {
           首页
         </Link>
         <Link
+          href="/positions"
+          className="hidden rounded-sm px-3 py-2 text-[#4e5e55] transition hover:bg-[#173f33]/5 hover:text-[#173f33] sm:inline-flex"
+        >
+          岗位库
+        </Link>
+        <Link
           href="/login"
           className="rounded-sm px-3 py-2 font-medium text-[#223c31] transition hover:bg-[#173f33]/5"
         >

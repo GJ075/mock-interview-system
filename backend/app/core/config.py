@@ -9,7 +9,7 @@ class Settings(BaseSettings):
 
     app_name: str = "大学生模拟面试智能评估与闭环反馈系统"
     app_env: str = "development"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     cors_origins: str = "http://localhost:3000"
     database_url: str = (
         "postgresql+asyncpg://postgres:mock_interview_dev_password@localhost:5433/mock_interview"
@@ -17,6 +17,16 @@ class Settings(BaseSettings):
     jwt_secret: str = Field(default="replace-with-a-long-random-string", min_length=32)
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = Field(default=1440, ge=1, le=1440)
+
+    embedding_mode: str = "hash"
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_dim: int = Field(default=1024, ge=128, le=4096)
+    embedding_timeout_seconds: int = Field(default=180, ge=5, le=600)
+    knowledge_chunk_size: int = Field(default=450, ge=300, le=600)
+    knowledge_chunk_overlap: int = Field(default=50, ge=0, le=200)
+    knowledge_chunk_min_size: int = Field(default=310, ge=100, le=600)
 
     @property
     def cors_origins_list(self) -> list[str]:

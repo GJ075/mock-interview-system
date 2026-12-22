@@ -65,7 +65,6 @@ async def seed_users() -> None:
                 "grade": demo["grade"],
                 "class_name": demo["class_name"],
                 "skill_tags": demo["skill_tags"],
-                "target_position_id": demo["target_position_id"],
             }
 
             if user is None:
