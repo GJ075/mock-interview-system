@@ -133,3 +133,14 @@
 - Git：commit `2b26db70ba7a7a24467494f423870613c16af722`，分支 main，提交信息 `stage8: 测试与答辩准备 全量回归、评分验证与演示预置`；阶段日志随本次独立提交 `stage8: 阶段日志 记录测试与答辩准备验收结果` 记录
 - 未完成/风险：本环境未提供真实 DeepSeek API Key，开场/追问/内容评分的 LLM 在线调用与对应模型日志未实测（代码已实现并通过显式规则降级路径验收）；云端 ASR（`ASR_MODE=openai`）无 Key 未实测，使用本地 faster-whisper small 验证；Chrome 真实物理麦克风硬件采集与系统权限弹窗未在本机完成（授权弹窗/取消/同意调用与 MediaRecorder 可用性已测，阶段 4 注入流链路已验证），答辩前建议在有麦克风的桌面 Chrome 复核一次；评分合理性验证（排序/重复/维度区分）结果来自规则降级评分器，配置真实 Key 后需重新运行 `validate_scoring` 记录 LLM 结果；`model_configs` 仅作登记与审计，运行时参数仍以 `.env` 为准；论文侧材料（综述/开题/外文翻译/正文）不在本系统仓库范围。
 - 砍功能记录：无
+
+
+## P0-1 修 LLM 评分 evidence 校验 bug — 2026-12-22
+- 改动文件：`backend/app/services/scoring_engine.py`
+- 改动内容：新增 `_normalize_for_match`（去标点空白并转小写）与 `_extract_quoted_fragments`（支持中英文双引号/书名式引号片段提取）；`_validate_llm_payload` 不再要求 LLM evidence 精确包含代码预选截断句（`_select_excerpt(...max_len=24)`），改为要求 evidence 中至少一个引号片段去标点空白后是回答原文子串（长度≥4），无引号或引号内容非原文子串均判定失败；保持失败重试 1 次（共 2 次调用）后降级规则分并记录 `scoring_llm/llm_request_failed` 降级事件；系统提示词补充“引号引用原文连续片段，不得改写或编造”。
+- 验收结果：
+  - 单元验证（容器内调用 `_validate_llm_payload`）：长回答中间句引号片段（非自动选句）通过；引号内含空格/标点差异（去标点空白后包含）通过；编造引号片段拒绝（`evidence 引号片段不是回答原文子串`）；无引号拒绝（`evidence 未引用回答原句`）；缺 score 拒绝。
+  - 评分路径验证（monkeypatch `llm_client.chat_json` 模拟 LLM 返回，不依赖外网）：有效 evidence 走 LLM 路径 `source=llm, score=86.0, model=deepseek-chat, prompt=content-score-v1, temperature=0.1`，证据含“回答原句”与原始引用；首次返回编造引号、第二次返回合法引号时重试 1 次成功（调用 2 次，`source=llm`）；两次均非法时降级 `source=rule_fallback, model=rule-fallback-v1, temperature=0.0, degraded_reason=llm_request_failed`，调用 2 次，规则说明包含“模型评分失败并重试 1 次，已降级为规则评分”。
+  - 局限：本机 `.env` 的 `DEEPSEEK_API_KEY` 仍为占位符、无真实 DeepSeek Key，未能执行“真实 Key 下 3 道长回答走 LLM 路径”的外部验收；已用本地可控的 OpenAI 兼容接口实现完成逻辑验证，真实 Key 验收需配置后重跑。
+- commit 哈希：`7eac0016f5e3852fd09fb111a330c038d2f2dae7`（`fix: 评分引擎 修复LLM evidence校验按原句子串匹配`；阶段日志随本次独立提交记录）
+- 遗留问题：真实 DeepSeek Key 下 3 道长回答的 LLM 在线调用与模型调用日志待配置真实 Key 后验证。
