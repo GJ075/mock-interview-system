@@ -144,3 +144,15 @@
   - 局限：本机 `.env` 的 `DEEPSEEK_API_KEY` 仍为占位符、无真实 DeepSeek Key，未能执行“真实 Key 下 3 道长回答走 LLM 路径”的外部验收；已用本地可控的 OpenAI 兼容接口实现完成逻辑验证，真实 Key 验收需配置后重跑。
 - commit 哈希：`7eac0016f5e3852fd09fb111a330c038d2f2dae7`（`fix: 评分引擎 修复LLM evidence校验按原句子串匹配`；阶段日志随本次独立提交记录）
 - 遗留问题：真实 DeepSeek Key 下 3 道长回答的 LLM 在线调用与模型调用日志待配置真实 Key 后验证。
+
+
+## P0-2 真实链路跑通 — 2026-12-22
+- 改动文件：`backend/app/services/llm_log.py`（新增）、`backend/app/services/scoring_engine.py`、`backend/app/services/evaluation.py`、`backend/app/services/interview.py`、`backend/app/services/feedback.py`、`README.md`
+- 改动内容：新增 `llm_call` 审计日志（`log_llm_call`）：在开场生成、过渡语、追问决策、内容分维度评分实际调用 LLM 时记录 purpose/model/success/latency_ms/prompt_version/temperature/attempts/error/session_id/turn_id 等，失败也记录；`DimensionScoreResult` 增加 `llm_attempts/llm_latency_ms/llm_error`，评估服务逐维落 `llm_call` 审计；README 新增“真实模式配置步骤（DeepSeek / BGE-M3 / ASR）”与验收方法。
+- 验收结果：
+  - 当前本地 `.env` 真实模式状态：`EMBEDDING_MODE=bge_http`（`BAAI/bge-m3`，`http://host.docker.internal:8002`，1024 维可用）、`ASR_MODE=whisper_local`（faster-whisper small，CPU int8，启用）；`DEEPSEEK_API_KEY` 仍为占位符 `replace-with-deepseek-api-key`，**本机无真实 DeepSeek Key，无法执行真实云端 LLM 调用验收（P0-2 阻塞项）**。
+  - 真实本地语音全链路（不依赖 Mock，BGE-M3 + faster-whisper 实际运行；`.tmp/p02_voice.py` 21/21 通过）：测试学生 `p02.voice.1797940393@example.com`（user id=19）完成两场语音面试（场次 #26 3 轮含追问、3 次真实 WAV 上传转写；场次 #27 1 轮），流程覆盖组卷→语音作答→ASR 转写→表达特征→追问→逐题逐维评分→7 维报告→闭环（诊断 7 维均分、推荐、12 项练习计划）。两场报告均 `expression_available=true`、内容 4 维 + 表达 3 维（语速/清晰度/自信度）、总分 43.5；`scoring.rag_available=true`、`content_models=["rule-fallback-v1"]`（因无 LLM Key 显式降级），无 `rag/scoring_rag` 降级事件；逐题证据含“回答原句”与真实 BGE 检索片段编号（非“无”）；数据库 `interview_turns` 留存 `asr_raw_text/asr_confidence/speech_features/answer_audio_path`（≥4 条）；本场因 `llm_client.is_configured=false` 无 `llm_call` 审计行（符合预期）。
+  - LLM 调用路径与日志（本机无真实 Key，使用临时本地 OpenAI 兼容 Mock 服务模拟 DeepSeek 响应验证代码与留档链路；`.tmp/p02_mock_llm.py` 14/14 通过，测试后恢复 `.env` 并 `cmp` 校验一致）：会话 #29（2 题 6 轮，总分 85.0，内容分 85.0 = 技术 86.0/深度 82.0/逻辑 88.0/岗位 84.0）；开场与过渡语由模型生成（`【Mock LLM 开场】`/`【Mock LLM 过渡】`），4 次追问/换题决策 `source=llm`（达到单题 2 次追问上限时的结束决策按规则，符合既有上限逻辑）；6 轮长回答的 24 条内容维度评估全部走 LLM 路径（model=`deepseek-chat`、prompt_version=`content-score-v1`、temperature=0.1），evidence 含原句引用且无降级；`audit_logs` 新增 `llm_call` 30 条（opening 1、transition 1、followup_decision 4、content_scoring 24），均含 model/success/latency_ms/prompt_version/temperature，全部 success=true；`session_evaluate` 审计 `llm_fallback_used=false`、`rag_available=true`。
+  - 局限：上述 Mock 验证只证明“配置了 Key 时”的调用、解析、日志与证据校验代码路径；**真实 DeepSeek 在线调用、真实响应质量与真实调用日志待用户提供真实 `DEEPSEEK_API_KEY` 后按 README 真实模式步骤复验**（本环境严格遵守密钥仅进 `.env`、不索要/不编造 Key）。P0-1 的“真实 Key 下 3 道长回答”同样待真实 Key 复核。
+- commit 哈希：`90e09e79811ba68c841f4ce5bfdcac9a8efae4a9`（`fix: 真实链路 接入LLM调用审计日志与真实模式配置说明`；阶段日志随本次独立提交记录）
+- 遗留问题：真实 DeepSeek Key 缺失导致 P0-2“配 DeepSeek Key + 真实云端模型调用日志”未完成；本地 BGE-M3 / faster-whisper 真实链路已跑通；P0-1 真实 Key 复核同样待办。
