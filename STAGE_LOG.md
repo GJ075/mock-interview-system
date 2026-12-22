@@ -156,3 +156,14 @@
   - 局限：上述 Mock 验证只证明“配置了 Key 时”的调用、解析、日志与证据校验代码路径；**真实 DeepSeek 在线调用、真实响应质量与真实调用日志待用户提供真实 `DEEPSEEK_API_KEY` 后按 README 真实模式步骤复验**（本环境严格遵守密钥仅进 `.env`、不索要/不编造 Key）。P0-1 的“真实 Key 下 3 道长回答”同样待真实 Key 复核。
 - commit 哈希：`90e09e79811ba68c841f4ce5bfdcac9a8efae4a9`（`fix: 真实链路 接入LLM调用审计日志与真实模式配置说明`；阶段日志随本次独立提交记录）
 - 遗留问题：真实 DeepSeek Key 缺失导致 P0-2“配 DeepSeek Key + 真实云端模型调用日志”未完成；本地 BGE-M3 / faster-whisper 真实链路已跑通；P0-1 真实 Key 复核同样待办。
+
+
+## P0-3 RAG 降级明示 — 2026-12-22
+- 改动文件：`backend/app/core/config.py`、`backend/app/services/knowledge.py`、`backend/app/services/evaluation.py`、`backend/app/services/interview.py`、`backend/app/schemas/catalog.py`、`backend/app/services/report_export.py`、`docker-compose.yml`、`.env.example`、`frontend/lib/api.ts`、`frontend/app/interview/[id]/report/page.tsx`、`frontend/app/positions/page.tsx`、`README.md`
+- 改动内容：新增 `KNOWLEDGE_MIN_SIMILARITY`（默认 0.35，compose/env 可配），`search_knowledge` 取更多候选并按余弦相似度阈值过滤，低于阈值的结果不返回、不进入提示词/证据；新增 `rag_mode_info()` 返回 `embedding_mode/embedding_model/rag_semantic/rag_mode_label`（hash 模式标注“降级：哈希检索（非语义，仅开发兜底）”）；hash 模式下追问与评分跳过 RAG 引用，记录 `rag/hash_embedding_degraded` 与 `scoring_rag/hash_embedding_degraded` 降级事件，报告 `scoring.rag_available=false`、`rag_semantic=false`、`rag_degraded_reason=hash_embedding_degraded`，不再以 `rag_available=true` 冒充语义 RAG；报告 `dimension_scores.scoring` 增加 embedding 模式/模型/语义标志/标签/阈值字段；Markdown/PDF 导出增加 Embedding 模式与 RAG 状态说明；前端报告页新增 `rag-mode` 区块（BGE 语义可用 / hash 降级明示），岗位库知识检索展示 Embedding 模式、RAG 标签、阈值与过滤数量；README 增补阈值变量说明。
+- 验收结果：
+  - BGE-M3 模式（`.env` 默认 `EMBEDDING_MODE=bge_http`，`BAAI/bge-m3`）：`.tmp/p03_rag.py bge_http` 11/11 通过。检索 API `embedding_mode=bge_http`、`rag_semantic=true`、`rag_mode_label=语义检索（BAAI/bge-m3）`、`min_similarity=0.35`，主查询返回片段相似度均 ≥0.35（Top1 ≥0.5）；低相关查询（“量子力学诗歌与烹饪菜谱”）仅返回阈值以上的 1 条（0.3785），过滤低于阈值候选 39 个。新建文字场次 #30（测试学生 `p03.bge_http.1797940697@example.com`）评估报告：内容证据含真实检索片段编号，`rag_available=true`、`rag_semantic=true`、`rag_degraded_reason=null`，无 rag/scoring_rag 降级事件；Markdown 导出含“Embedding 模式”和“语义检索”；PDF 导出 200 且 `%PDF-`。
+  - hash 模式（临时将 `EMBEDDING_MODE=hash` 并重启 API，测试后恢复 `.env` 且 `cmp` 校验一致）：`.tmp/p03_rag.py hash` 10/10 通过。检索 API `embedding_mode=hash`、`embedding_model=dev-hash-1024`、`rag_semantic=false`、标签为“降级：哈希检索（非语义，仅开发兜底）”；当前知识片段为 BGE-M3 向量，hash 模式无匹配片段返回 0 条。新建文字场次 #31（测试学生 `p03.hash.1797940709@example.com`）报告：`rag_available=false`、`rag_semantic=false`、`rag_degraded_reason=hash_embedding_degraded`，降级事件包含 `rag/hash_embedding_degraded` 与 `scoring_rag/hash_embedding_degraded`，所有内容证据“检索片段编号：无”，Markdown 导出含“降级：哈希检索”与 Embedding 模式 hash。
+  - 浏览器验收：学生 `/positions` 知识检索展示 `Embedding 模式：bge_http（BAAI/bge-m3） · 语义检索（BAAI/bge-m3） · 相似度阈值 0.35`；BGE 报告页 `rag-mode` 显示“语义 RAG 可用：评分依据中已引用相似度阈值以上的检索片段编号”；hash 报告页显示“降级：哈希检索（非语义）——不视为语义 RAG，未引用检索片段”，控制台无错误。
+- commit 哈希：`22461a7527ca938fe8099f176bb59a5bb0898e54`（`fix: RAG降级明示 哈希检索标注与相似度阈值过滤`；阶段日志随本次独立提交记录）
+- 遗留问题：无（hash 模式下因库内向量为 BGE-M3 无匹配片段返回空属预期；未重新向量化 hash 语料，未影响 BGE 主路径）。
