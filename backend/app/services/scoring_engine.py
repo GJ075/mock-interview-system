@@ -56,7 +56,7 @@ DIMENSION_GUIDES = {
         ],
     },
 }
-CONTENT_PROMPT_VERSION = "content-score-v2"
+CONTENT_PROMPT_VERSION = "content-score-v3"
 RULE_CONTENT_PROMPT_VERSION = "rule-content-v1"
 RULE_CONTENT_MODEL = "rule-fallback-v1"
 EXPRESSION_MODEL = "rule-expression-v1"
@@ -298,15 +298,23 @@ def _validate_llm_payload(
     miss_points = _coerce_points(data.get("miss_points"), heuristic_misses)
     normalized_answer = _normalize_for_match(answer)
     fragments = _extract_quoted_fragments(raw_evidence)
-    if not fragments:
-        raise LLMError("evidence 未引用回答原句（需用引号标出回答原文片段）")
-    if not any(
+    if any(
         len(_normalize_for_match(fragment)) >= 4
         and _normalize_for_match(fragment) in normalized_answer
         for fragment in fragments
     ):
-        raise LLMError("evidence 引号片段不是回答原文子串")
-    return clamp_score(float(raw_score)), raw_evidence, hit_points, miss_points
+        return clamp_score(float(raw_score)), raw_evidence, hit_points, miss_points
+    # 容错：evidence 未加引号但逐字包含回答片段（归一化后任意 8 字窗口命中）
+    normalized_evidence = _normalize_for_match(raw_evidence)
+    window = 8
+    if len(normalized_answer) >= window and any(
+        normalized_answer[i : i + window] in normalized_evidence
+        for i in range(len(normalized_answer) - window + 1)
+    ):
+        return clamp_score(float(raw_score)), raw_evidence, hit_points, miss_points
+    if not fragments:
+        raise LLMError("evidence 未引用回答原句（需用引号标出回答原文片段）")
+    raise LLMError("evidence 引号片段不是回答原文子串")
 
 
 async def score_content_dimension(
@@ -370,11 +378,13 @@ async def score_content_dimension(
         last_error = "llm_request_failed"
         attempts = 0
         started = time.perf_counter()
+        feedback = ""
         for _attempt in range(2):
             attempts += 1
             try:
                 data = await llm_client.chat_json(
-                    system_prompt, json.dumps(user_payload, ensure_ascii=False)
+                    system_prompt + feedback,
+                    json.dumps(user_payload, ensure_ascii=False),
                 )
                 score, raw_evidence, hit_points, miss_points = _validate_llm_payload(
                     data, answer_text, reference_points, heuristic_hits, heuristic_misses
@@ -402,6 +412,12 @@ async def score_content_dimension(
                 )
             except LLMError as exc:
                 last_error = str(exc)
+                feedback = (
+                    "\n【重试纠正】上次输出未通过校验："
+                    + last_error
+                    + "。请保持原评分判断不变，只修正 evidence：必须用中文引号“”逐字复制考生回答中的"
+                    "一段连续原文（至少 8 个字，不得改写、缩写或拼接），再简述命中/未命中要点。"
+                )
                 continue
         degraded_reason = "llm_request_failed"
         llm_latency_ms = round((time.perf_counter() - started) * 1000)
