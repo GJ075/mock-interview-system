@@ -167,3 +167,14 @@
   - 浏览器验收：学生 `/positions` 知识检索展示 `Embedding 模式：bge_http（BAAI/bge-m3） · 语义检索（BAAI/bge-m3） · 相似度阈值 0.35`；BGE 报告页 `rag-mode` 显示“语义 RAG 可用：评分依据中已引用相似度阈值以上的检索片段编号”；hash 报告页显示“降级：哈希检索（非语义）——不视为语义 RAG，未引用检索片段”，控制台无错误。
 - commit 哈希：`22461a7527ca938fe8099f176bb59a5bb0898e54`（`fix: RAG降级明示 哈希检索标注与相似度阈值过滤`；阶段日志随本次独立提交记录）
 - 遗留问题：无（hash 模式下因库内向量为 BGE-M3 无匹配片段返回空属预期；未重新向量化 hash 语料，未影响 BGE 主路径）。
+
+
+## P0-4 chunks 补齐 — 2026-12-22
+- 改动文件：`backend/app/seed_data/java_knowledge.py`、`backend/app/seed_data/frontend_knowledge.py`、`backend/app/seed_data/java_catalog.py`、`backend/app/seed_data/frontend_catalog.py`、`backend/app/scripts/seed_catalog.py`
+- 改动内容：Java 知识文档由 21 篇扩至 35 篇（新增 JVM 调优、并发容器与阻塞队列、NIO、设计模式与分层、缓存一致性、消息中间件、Stream、Spring Boot 启动流程、性能压测、Spring MVC 请求链路、线程池源码、类加载机制、MySQL 锁、Redis 数据结构与分布式锁等主题，并追加工程落地补充段落）；Web 前端知识文档由 12 篇扩至 43 篇（新增 CSS 布局、作用域闭包原型链、事件循环异步、虚拟 DOM、渲染流程、TypeScript、状态管理、工程化、测试、安全进阶、监控、移动可访问性、路由缓存、组件设计、WebSocket、表单交互、SSR/SEO、国际化、离线 PWA、性能预算、Vue 响应式、Hooks 深入、路由权限、CORS、图片字体优化、错误边界、CSS 动画、设计模式、鉴权、微前端、数据结构算法等主题）；种子校验删除合计口径 `total_chunks_all` 及其输出，改为按岗位校验 `chunk_count >= 100`，并新增资源类型齐全（知识点/面试题/沟通技巧）与沟通技巧资源必须带 URL 的校验；`sync_resources` 支持第 5 个元组元素写入 `resources.url`；两岗位资源池各补 4 条“沟通技巧”资源并填入真实外部链接（The Muse STAR、Tech Interview Handbook、Indeed 沟通与反问技巧）。
+- 验收结果：
+  - 种子脚本输出（BGE-M3 真实向量化后复跑，二次运行全部 skipped 幂等）：`java_backend: nodes=26, competencies=7, questions=30 {'tech': 12, 'project': 6, 'scenario': 6, 'behavior': 6}, resources=30 {'知识点': 22, '面试题': 4, '沟通技巧': 4} (with_url=4), docs=35, chunks=101 (reembedded=0, skipped=35)`；`web_frontend: nodes=26, competencies=7, questions=30 {'tech': 12, 'project': 6, 'scenario': 6, 'behavior': 6}, resources=30 {'知识点': 18, '面试题': 8, '沟通技巧': 4} (with_url=4), docs=43, chunks=102 (reembedded=0, skipped=43)`。每岗位 chunks 均 ≥100（Java 101、前端 102），原合计口径校验与输出已删除；数据库核对 `java_backend chunks=101 docs=35`、`web_frontend chunks=102 docs=43`，4 条沟通技巧资源 URL 均已落库。
+  - 修正首次补文档时前端两篇同名文档（《JavaScript 作用域、闭包与原型链》《TypeScript 类型系统与工程实践》）因 `ingest_document(replace=True)` 覆盖原有长文导致切片回落的问题：将新增短文重命名为《JavaScript 作用域链、闭包与原型继承进阶》《TypeScript 类型设计与严格模式实践》，重跑后 43 篇文档标题全部唯一、切片 102。
+  - 口径说明：任务指令写“四类资源齐全”，但设计书 §5 `resources.type(知识点/面试题/沟通技巧)`、数据库 `ck_resources_type` 约束与 `ResourceType` schema 均只定义三类资源；本项未擅自新增第四类或修改设计书口径，已确保设计书定义的三类资源齐全（每岗位均有知识点、面试题、沟通技巧且沟通技巧带真实外链）及四类题库齐全（tech/project/scenario/behavior 均在阈值以上），列为遗留问题待确认。
+- commit 哈希：`41db5366fd0cf0577838d66a0c8502b0387b5250`（`fix: 种子数据 两岗位知识库补齐与沟通技巧资源`；阶段日志随本次独立提交记录）
+- 遗留问题：“四类资源齐全”与设计书/数据库仅有三类资源类型（知识点/面试题/沟通技巧）存在口径差异，需确认第四类资源名称并同步设计书与迁移后再补；其余知识文档为自编复习资料（source 已注明），并非外部版权原文。
