@@ -22,7 +22,7 @@ DIMENSION_GUIDES = {
     "技术正确性": {
         "definition": "回答中的技术概念、原理、事实与结论是否准确，是否正确理解岗位相关知识。",
         "indicators": [
-            "核心概念与术语准确",
+            "核心概念语义准确（不要求使用专业术语原词）",
             "关键事实、参数或流程无明显错误",
             "能指出边界条件或常见误解",
             "结论与题目要求一致",
@@ -56,7 +56,7 @@ DIMENSION_GUIDES = {
         ],
     },
 }
-CONTENT_PROMPT_VERSION = "content-score-v3"
+CONTENT_PROMPT_VERSION = "content-score-v4"
 RULE_CONTENT_PROMPT_VERSION = "rule-content-v1"
 RULE_CONTENT_MODEL = "rule-fallback-v1"
 EXPRESSION_MODEL = "rule-expression-v1"
@@ -338,6 +338,16 @@ async def score_content_dimension(
     )
 
     degraded_reason: str | None = None
+    correctness_calibration = (
+        "- 技术正确性分档校准：参考要点语义齐全且无事实错误，给 90-100 分；"
+        "口语化、缺专业术语、说法不精确但语义正确，最多扣 5 分，不得低于 90 分；"
+        "术语缺失与表达不精确只在知识深度维度扣分，禁止在本维度重复扣分。\n"
+        "- 本维度扣分只能来自事实错误、要点语义缺失或结论错误：缺一个次要点扣 5-10 分，"
+        "核心结论错误或大面积缺失才低于 70 分。给分前先核对 miss_points 是否为语义真缺失，"
+        "若只是没用术语原词，必须移入 hit_points 并按 90-100 档给分。\n"
+        if dimension == "技术正确性"
+        else ""
+    )
     if llm_client.is_configured:
         system_prompt = (
             "你是一名严谨的面试评分专家。每次只评估一道题的一个维度，不要跨题或跨维度综合。\n"
@@ -351,6 +361,7 @@ async def score_content_dimension(
             "- 按语义覆盖判定：同义表达、口语化说法、举例说明只要讲清同一要点即算覆盖，"
             "不得因未使用参考要点原词或专业术语而判未覆盖。\n"
             "- 术语准确性只影响知识深度档位，不作为技术正确性的门槛；用大白话讲对原理，正确性照样给分。\n"
+            f"{correctness_calibration}"
             "- 流利但内容错误、答非所问或结论与事实相反，必须低分，表达流畅不能抵消内容错误。\n"
             "- 语音转写可能有同音错字：疑似 ASR 同音/近音错字按上下文语义理解，不扣正确性，"
             "但须在 evidence 中标注“疑似ASR同音错字”。\n"

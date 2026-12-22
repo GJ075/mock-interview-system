@@ -69,7 +69,7 @@ class TestEvidenceValidation(unittest.TestCase):
     def test_accepts_unquoted_verbatim_fragment(self):
         # LLM 未加引号但逐字包含回答片段（归一化 8 字窗口）应容错通过
         answer = "闭包就是函数记住了它定义时所在的作用域变量"
-        score, evidence, _, _ = _validate_llm_payload(
+        score, evidence, _, _ = se._validate_llm_payload(
             {"score": 88, "evidence": "考生说函数记住了它定义时所在的作用域，理解正确。"},
             answer, [], [], [],
         )
