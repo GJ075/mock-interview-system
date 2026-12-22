@@ -57,7 +57,7 @@ const modules = [
   {
     index: "06",
     title: "系统管理",
-    description: "数据统计、模型配置、审计日志与降级安全",
+    description: "数据统计、模型配置、审计日志、备份与数据删除",
     stage: "阶段 7",
   },
 ];
@@ -99,7 +99,7 @@ export default async function HomePage() {
     {
       label: "DATA",
       title: "PostgreSQL 16",
-      detail: "题库、加密音频与评估报告已接入",
+      detail: "题库、加密音频、评估报告与审计数据已接入",
       state: "已接入",
       live: true,
     },
@@ -126,19 +126,20 @@ export default async function HomePage() {
             <div>
               <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
                 <span className="h-px w-9 bg-[#a24c2f]" />
-                2026 届毕业设计 · 阶段 6
+                2026 届毕业设计 · 阶段 7
               </div>
 
               <h1 className="mt-6 font-display text-5xl leading-[1.14] tracking-tight text-[#17231e] sm:text-6xl lg:text-7xl">
-                闭环反馈与复测
+                系统管理与降级安全
                 <br />
                 <span className="text-[#2d6a55]">已就绪。</span>
               </h1>
 
               <p className="mt-7 max-w-xl text-[15px] leading-8 text-[#526158]">
-                系统现已完成闭环反馈：聚合最近 2 场已评估面试生成短板诊断（失分率前 3 技能节点与低于均值维度），
-                按短板匹配资源并给出真实失分率理由，生成可勾选跟踪的一周练习计划，提供历次总分折线与首场/最近场雷达叠加的成长曲线，
-                并支持同岗位、同难度、同题量的平行复测与提升幅度对比。系统管理与降级安全将在后续阶段接入。
+                系统现已完成六模块闭环：管理员可查看真实聚合统计（场次、岗位分布、平均分、常见短板）、
+                管理模型配置（密钥只读 .env，模型/配额/降级策略登记入审计）与检索审计日志；
+                提供 PostgreSQL 备份脚本与本人数据一键删除（同步清除加密音频）；DeepSeek、ASR、Embedding
+                降级链路在会话、回放与报告中全程明示。
               </p>
 
               <div className="mt-9 flex flex-wrap items-center gap-3">
@@ -207,7 +208,7 @@ export default async function HomePage() {
                 <div className="flex items-baseline justify-between gap-4">
                   <dt className="text-sm text-[#5d6b63]">API 版本</dt>
                   <dd className="font-mono text-sm text-[#223c31]">
-                    {health.payload?.version ?? "0.7.0"}
+                    {health.payload?.version ?? "0.8.0"}
                   </dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-4">
@@ -220,16 +221,16 @@ export default async function HomePage() {
 
               <div className="mt-6 border-t border-[#173f33]/10 pt-5">
                 <p className="text-[11px] font-semibold tracking-[0.18em] text-[#7b877f]">
-                  阶段 6 交付
+                  阶段 7 交付
                 </p>
                 <ul className="mt-3 space-y-2.5 text-sm text-[#3d5147]">
                   {[
-                    "跨场次短板诊断（近 2 场失分率前 3 节点 + 低均值维度）",
-                    "短板资源推荐与真实失分率推荐理由",
-                    "一周练习计划：每天 1–2 项、可勾选、逾期提示",
-                    "成长曲线：历次总分折线 + 首场/最近雷达叠加",
-                    "平行复测场：同岗位同难度同题量、同节点同难度优先",
-                    "复测对比：总分与各维提升幅度 + 练习效应/误差说明",
+                    "管理员统计：场次/岗位分布/平均分/常见短板",
+                    "模型配置：密钥只读 .env，模型/配额/降级策略登记",
+                    "审计日志：按动作/用户筛选与分页查看",
+                    "PostgreSQL 备份脚本 pg_dump + gzip 与恢复说明",
+                    "本人数据一键删除：记录与加密音频文件同步清除",
+                    "LLM/ASR/Embedding 降级全链路前端明示",
                   ].map(
                     (item) => (
                       <li key={item} className="flex items-center gap-2.5">
@@ -313,7 +314,7 @@ export default async function HomePage() {
                 六模块实施路线
               </h2>
               <p className="mt-3 text-sm leading-7 text-[#637068]">
-                用户与账号、岗位题库、模拟面试（文字/语音）、智能评估与报告、闭环反馈与复测已在阶段 1–6 交付；系统管理仅作为后续阶段范围说明，每阶段验收通过后再进入下一阶段。
+                用户与账号、岗位题库、模拟面试（文字/语音）、智能评估与报告、闭环反馈与复测、系统管理与降级安全已在阶段 1–7 交付；阶段 8 将进行测试与答辩准备。
               </p>
             </div>
 
@@ -324,7 +325,7 @@ export default async function HomePage() {
                     <span className="font-display text-3xl text-[#b7b0a0]">{module.index}</span>
                     <span
                       className={`rounded-full px-2.5 py-1 text-[10px] font-medium ${
-                        ["01", "02", "03", "04", "05"].includes(module.index)
+                        ["01", "02", "03", "04", "05", "06"].includes(module.index)
                           ? "bg-[#dce8de] text-[#23604d]"
                           : "border border-[#173f33]/12 text-[#7a857e]"
                       }`}
@@ -336,12 +337,12 @@ export default async function HomePage() {
                   <p className="mt-2 text-xs leading-6 text-[#637068]">{module.description}</p>
                   <p
                     className={`mt-5 text-[11px] ${
-                      ["01", "02", "03", "04", "05"].includes(module.index)
+                      ["01", "02", "03", "04", "05", "06"].includes(module.index)
                         ? "font-medium text-[#23604d]"
                         : "text-[#989184]"
                     }`}
                   >
-                    {["01", "02", "03", "04", "05"].includes(module.index)
+                    {["01", "02", "03", "04", "05", "06"].includes(module.index)
                       ? "已交付并通过阶段验收"
                       : "待后续阶段实现"}
                   </p>
@@ -353,7 +354,7 @@ export default async function HomePage() {
 
         <footer className="border-t border-[#173f33]/10 bg-[#ede8dc]/60">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-6 py-6 text-xs text-[#78847c] sm:flex-row sm:items-center sm:justify-between lg:px-10">
-            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 6 闭环反馈</p>
+            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 7 系统管理与降级安全</p>
             <p className="font-mono">Next.js 15 · FastAPI · PostgreSQL 16 / pgvector</p>
           </div>
         </footer>

@@ -538,6 +538,114 @@ export type RetestCompareResponse = {
   notes: string[];
 };
 
+export type ModelConfigItem = {
+  id: number;
+  provider: string;
+  model_name: string;
+  base_url: string;
+  quota: number | null;
+  degrade_policy: Record<string, unknown>;
+  is_active: boolean;
+  key_source: string;
+  api_key_configured: boolean;
+  key_note: string;
+  runtime: Record<string, unknown>;
+  updated_at: string;
+};
+
+export type ModelConfigResponse = {
+  items: ModelConfigItem[];
+  note: string;
+};
+
+export type ModelConfigUpdatePayload = {
+  items: Array<{
+    provider: string;
+    model_name?: string;
+    base_url?: string;
+    quota?: number | null;
+    degrade_policy?: Record<string, unknown>;
+    is_active?: boolean;
+  }>;
+};
+
+export type AdminStatsResponse = {
+  users: { total: number; students: number; teachers: number; admins: number };
+  positions: Array<{
+    position_id: number;
+    name: string;
+    code: string;
+    session_count: number;
+    evaluated_count: number;
+    report_count: number;
+    avg_total_score: number | null;
+    avg_content_score: number | null;
+  }>;
+  sessions: {
+    total: number;
+    by_status: Record<string, number>;
+    by_mode: Record<string, number>;
+    by_difficulty: Record<string, number>;
+  };
+  reports: {
+    count: number;
+    avg_total_score: number | null;
+    avg_content_score: number | null;
+    avg_expression_score: number | null;
+    grade_distribution: Record<string, number>;
+  };
+  feedback: {
+    diagnosis_count: number;
+    plan_count: number;
+    task_total: number;
+    task_done: number;
+    retest_count: number;
+  };
+  knowledge: {
+    questions: number;
+    knowledge_docs: number;
+    knowledge_chunks: number;
+    resources: number;
+  };
+  common_weaknesses: {
+    based_on_diagnoses?: number;
+    skill_nodes?: Array<{
+      skill_node_id: number;
+      skill_node_name: string;
+      count: number;
+      avg_loss_rate: number;
+    }>;
+    dimensions?: Array<{ dimension: string; count: number; avg_score: number }>;
+  };
+  generated_at: string;
+};
+
+export type AuditLogItem = {
+  id: number;
+  user_id: number | null;
+  actor_name: string | null;
+  actor_email: string | null;
+  actor_role: string | null;
+  action: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+};
+
+export type AuditLogListResponse = {
+  items: AuditLogItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  available_actions: string[];
+};
+
+export type DeleteMyDataResponse = {
+  deleted: Record<string, number>;
+  retained_audit_logs: boolean;
+  message: string;
+};
+
 export type TeacherClassSummary = {
   class_name: string;
   student_count: number;
@@ -901,6 +1009,42 @@ export const api = {
     return request<RetestCompareResponse>(
       `/api/v1/feedback/retest/compare?pre=${pre}&post=${post}`,
       {},
+      token,
+    );
+  },
+  adminStats(token: string) {
+    return request<AdminStatsResponse>("/api/v1/admin/stats", {}, token);
+  },
+  adminModelConfig(token: string) {
+    return request<ModelConfigResponse>("/api/v1/admin/model-config", {}, token);
+  },
+  updateAdminModelConfig(token: string, payload: ModelConfigUpdatePayload) {
+    return request<ModelConfigResponse>(
+      "/api/v1/admin/model-config",
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminAuditLogs(
+    token: string,
+    params: { action?: string; userId?: number; page?: number; pageSize?: number } = {},
+  ) {
+    const query = new URLSearchParams();
+    if (params.action) query.set("action", params.action);
+    if (params.userId) query.set("user_id", String(params.userId));
+    if (params.page) query.set("page", String(params.page));
+    if (params.pageSize) query.set("page_size", String(params.pageSize));
+    const suffix = query.toString();
+    return request<AuditLogListResponse>(
+      `/api/v1/admin/audit-logs${suffix ? `?${suffix}` : ""}`,
+      {},
+      token,
+    );
+  },
+  deleteMyData(token: string) {
+    return request<DeleteMyDataResponse>(
+      "/api/v1/me/data",
+      { method: "DELETE" },
       token,
     );
   },

@@ -1126,6 +1126,7 @@ async def create_retest(
             "mode": pre_session.mode,
             "question_ids": [item["question_id"] for item in post_plan],
             "is_retest_of": pre_session.id,
+            "degraded_events": list(session.degraded_events or []),
         },
     )
     await _audit(

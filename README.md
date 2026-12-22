@@ -2,7 +2,7 @@
 
 面向 Java 后端与 Web 前端两个岗位，提供“模拟面试 — 智能评估 — 闭环反馈”的岗位配置驱动 Web 系统。
 
-> 当前进度：**阶段 6 闭环反馈**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试、逐题逐维评分引擎与报告导出、闭环反馈（短板诊断、资源推荐、一周练习计划、成长曲线、平行复测与复测对比）；系统管理与降级安全将在阶段 7–8 依次实施。
+> 当前进度：**阶段 7 系统管理与降级安全**。已实现六模块闭环：账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试、逐题逐维评分引擎与报告导出、闭环反馈（诊断/推荐/计划/成长曲线/复测对比）、系统管理（统计、模型配置、审计日志、备份脚本、本人数据删除）与 LLM/ASR/Embedding 降级全链路；阶段 8 将进行测试与答辩准备。
 
 ## 技术栈
 
@@ -47,6 +47,7 @@ docker compose exec api python -m app.scripts.seed_catalog
 | 岗位库页面 | http://localhost:3000/positions | 登录后查看岗位、技能树、能力模型与知识检索 |
 | 登录页 / 个人中心 | http://localhost:3000/login、/me | 三账号统一入口 |
 | 闭环反馈页面 | http://localhost:3000/feedback、/feedback/retest | 登录后查看短板诊断、资源推荐、一周计划、成长曲线与复测对比 |
+| 系统管理页面 | http://localhost:3000/admin | 仅管理员可访问：统计、模型配置、审计日志、备份说明 |
 | 后端健康检查 | http://localhost:8100/health | HTTP 200，返回 `{"status":"ok",...}` |
 | API 文档 | http://localhost:8100/docs | Swagger UI |
 | PostgreSQL | localhost:5433 | 容器健康（`pgvector/pgvector:pg16`） |
@@ -154,7 +155,7 @@ docker compose down
 
 本阶段**不包含**：闭环反馈（短板诊断、资源推荐、周计划、成长曲线、复测）与管理后台页面，将在阶段 6–7 实现。
 
-## 当前阶段（阶段 6）交付范围
+## 已完成模块（阶段 6）交付范围
 
 - 数据库迁移 `0006_feedback`：新增 `diagnoses`（用户/岗位、`weak_skill_nodes`、`weak_dimensions`、`based_on_sessions`、`generated_at`）、`practice_plans`（用户/岗位/`week_start`，每周每岗位唯一）与 `plan_tasks`（节点、标题、资源、`due_date`、`done_at`）
 - 短板诊断 `GET /api/v1/feedback/diagnosis?position_id=`：
@@ -182,6 +183,35 @@ docker compose down
   - `/interview/{id}/report` 增加「基于本场开始复测」与「查看闭环反馈」；导航栏新增「闭环反馈」；首页、个人中心、面试配置与回放页阶段文案更新为阶段 6
 
 本阶段**不包含**：系统管理（统计、模型配置、审计日志查询、备份脚本、数据删除）与降级全链路演示，将在阶段 7 实现。
+
+## 当前阶段（阶段 7）交付范围
+
+- 数据库迁移 `0007_admin`：新增 `model_configs`（provider 唯一、model_name、base_url、quota、degrade_policy JSONB、is_active），预置 `deepseek` / `embedding` / `asr` 三条默认登记；密钥不入库
+- 管理员统计 `GET /api/v1/admin/stats`（仅 admin；学生/教师/未登录 401/403）：
+  - 用户数按学生/教师/管理员分组；面试场次按状态（created/in_progress/completed/evaluated）、模式（text/voice）、难度分组
+  - 各岗位场次数、已评估数、报告数、平均总分与平均内容分
+  - 评估报告数量、平均总分/内容分/表达分（表达分仅统计有语音数据的报告）与等级分布
+  - 常见短板：聚合 `diagnoses` 中 `weak_skill_nodes` 与 `weak_dimensions` 的出现次数、平均失分率/平均分（前 5），并标注基于多少份诊断
+  - 题库/知识文档/知识片段/资源数量、诊断数、计划数、任务完成数、复测场数；全部来自真实数据库查询
+- 模型配置 `GET/PUT /api/v1/admin/model-config`（仅 admin）：
+  - GET 返回三个 provider 的登记配置与 `key_source`（`.env（只读）`）、`api_key_configured`、`key_note`（是否占位符、本地模型/降级模式说明）与 `runtime`（当前进程从 .env 读取的生效参数：模型名、base_url、温度/超时/mode/dim 等，**不返回任何密钥明文**）
+  - PUT 支持批量更新 model_name、base_url、quota（非负整数或 null 不限）、degrade_policy（JSON 对象）、is_active；未知 provider 404 `MODEL_CONFIG_NOT_FOUND`，非法值 422；每次实际变更写入 `audit_logs`（`model_config_update`，包含字段前后值与 provider，不含密钥）
+  - 接口/README 明确说明：密钥只读自 `.env`；本表登记模型名/接口/配额/降级策略并审计，运行时生效值以各条目 `runtime` 为准
+- 审计日志 `GET /api/v1/admin/audit-logs`（仅 admin）：支持 `action`、`user_id`、`page`、`page_size`（1–100）筛选与分页；返回操作者姓名/邮箱/角色、动作、详情 JSON、时间，以及全部可选动作列表；不返回密码或 `.env` 密钥
+- 数据删除 `DELETE /api/v1/me/data`（登录用户删除本人数据）：
+  - 先按本人全部 `answer_audio_path` 删除私有卷中对应加密音频文件，再删除本人全部面试会话（级联问答/评估/报告）、短板诊断与练习计划（级联任务）；账号资料保留，审计日志保留
+  - 返回实际删除计数（sessions/turns/evaluations/reports/diagnoses/plans/plan_tasks/audio_files_found/audio_files_deleted）；写审计 `me_data_delete`；删除后报告/会话接口返回 404、反馈接口回到不足 2 场状态
+  - 个人中心 `/me` 提供「删除我的面试数据」确认弹窗与删除统计展示
+- 备份脚本 `scripts/backup_db.sh`：读取本地 `.env` 的库名/用户，`docker compose exec -T db pg_dump --no-owner --no-privileges | gzip` 输出到 `backups/mock_interview-时间戳.sql.gz`（`backups/` 已 gitignore）；README 提供恢复命令；音频私有卷 `audio_data` 需由运维单独加密备份
+- 降级全链路与审计可见性：
+  - LLM 未配置或调用失败：开场/过渡使用模板话术、追问使用规则回退（`source=fallback_rule/rule`）、内容评分重试 1 次后降级规则评分（`scoring_llm/llm_request_failed`），报告仍生成且逐维带证据并明示降级
+  - ASR 关闭或异常：语音上传返回 `text_fallback`、不保存音频、会话标记 `asr/asr_unavailable`，自动切换文字继续完成并生成报告
+  - Embedding 检索失败：RAG 跳过，追问与评分仅基于参考要点（`rag/embedding_unavailable`、`scoring_rag/embedding_unavailable`），报告 `rag_available=false`
+  - `session_create`、`followup_decision`、`session_evaluate` 审计详情记录会话 `degraded_events` 及 `llm_fallback_used/rag_available`；`asr_degraded` 单独审计；前端会话/回放/报告页明示所有降级原因
+  - 教师端 `/teacher/class-summary` 继续只返回 `class_name/student_count/major_breakdown`，不含姓名、学号、邮箱与音频
+- 前端 `/admin` 系统管理页：统计卡片、岗位分布与等级分布、常见短板、三 provider 模型配置表单（保存后自动刷新审计）、审计日志动作筛选与分页、备份命令与降级/删除说明；非管理员显示无权访问；个人中心数据删除弹窗；导航/首页/个人中心文案更新为阶段 7
+
+本阶段**不包含**：阶段 8 的完整测试用例表、演示数据预置、演示脚本与论文材料整理。
 
 ## 核心接口
 
@@ -219,6 +249,16 @@ docker compose down
 | GET | `/api/v1/feedback/growth` | 成长曲线：历次总分序列与首场/最近场雷达数据（7 维标签，缺失为 null） |
 | POST | `/api/v1/feedback/retest` | 以前测场次创建平行复测场，body `{pre_session_id}`；返回新场次与每题平行匹配结果 |
 | GET | `/api/v1/feedback/retest/compare` | 复测对比，query `pre`、`post`；返回总分与各维提升幅度、平行题目与解读说明 |
+
+### 系统管理（阶段 7，仅 admin，除 DELETE /me/data 为本人）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/admin/stats` | 管理员统计：用户、场次/岗位分布、平均分、等级分布、常见短板、题库/知识库与闭环数据 |
+| GET | `/api/v1/admin/model-config` | 模型配置列表：provider/model/base_url/quota/degrade_policy/is_active、密钥配置状态与运行时参数（不返回密钥明文） |
+| PUT | `/api/v1/admin/model-config` | 更新模型配置登记，body `{items:[{provider, model_name?, base_url?, quota?, degrade_policy?, is_active?}]}`；写入 `model_config_update` 审计 |
+| GET | `/api/v1/admin/audit-logs` | 审计日志查询，query `action`、`user_id`、`page`、`page_size`（≤100） |
+| DELETE | `/api/v1/me/data` | 删除本人全部面试数据、评估报告、诊断、练习计划与加密音频文件（账号与审计日志保留） |
 
 ### 岗位与知识库（阶段 2，登录后访问）
 
@@ -353,6 +393,35 @@ docker compose exec db psql -U postgres -d mock_interview -c "SELECT id, user_id
 docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, count(*) FROM audit_logs WHERE action LIKE 'feedback_%' GROUP BY action ORDER BY action;"
 ```
 
+系统管理与备份示例（管理员 Token）：
+
+```bash
+ADMIN_TOKEN=$(curl -sS -X POST http://localhost:8100/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"account":"admin@example.com","password":"Admin@123"}' | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+curl -sS http://localhost:8100/api/v1/admin/stats -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -sS http://localhost:8100/api/v1/admin/model-config -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -sS "http://localhost:8100/api/v1/admin/audit-logs?page=1&page_size=20" -H "Authorization: Bearer $ADMIN_TOKEN"
+# 备份数据库（输出到 backups/，该目录已 gitignore）
+./scripts/backup_db.sh
+# 删除当前登录学生的全部面试数据与加密音频（不可恢复）
+curl -sS -X DELETE http://localhost:8100/api/v1/me/data -H "Authorization: Bearer $TOKEN"
+```
+
+验证 SQL（模型配置与删除审计示例）：
+
+```bash
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT provider, model_name, base_url, quota, degrade_policy, is_active FROM model_configs ORDER BY id;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, count(*) FROM audit_logs GROUP BY action ORDER BY action;"
+```
+
+## 备份与数据删除
+
+- 数据库备份：`./scripts/backup_db.sh [输出目录]`（默认 `backups/`），脚本通过 `docker compose exec -T db pg_dump ... | gzip` 生成 `mock_interview-YYYYMMDD-HHMMSS.sql.gz`；`gzip -t` 可校验压缩包，`gzip -dc` 应包含 `PostgreSQL database dump` 与各表 `CREATE TABLE`。
+- 恢复示例（建议恢复到空库或确认覆盖前操作）：`gunzip -c backups/mock_interview-YYYYMMDD-HHMMSS.sql.gz | docker compose exec -T db psql -U postgres -d mock_interview`。
+- 加密音频位于 Docker 卷 `audio_data`（容器内 `/data/audio`），不在数据库备份中；需要时由运维单独备份卷并对备份加密。`.env` 与 `backups/` 均已在 `.gitignore` 中，禁止入库。
+- 本人数据删除：`DELETE /api/v1/me/data` 先删除本人关联的加密音频文件，再删除会话（级联问答/评估/报告）、诊断与练习计划；账号资料与审计日志保留，操作写入 `me_data_delete` 审计。个人中心提供同样的确认弹窗入口。
+
 ## LLM 与降级模式
 
 - 配置 `DEEPSEEK_API_KEY`（真实 Key 只放本地 `.env`）后，开场/过渡语与追问决策调用 DeepSeek OpenAI 兼容接口，要求返回严格 JSON；
@@ -361,6 +430,7 @@ docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, cou
 - 阶段 3 验收环境未提供真实 DeepSeek Key，因此完整流程以规则降级模式验证；LLM 调用代码路径已按 OpenAI 兼容协议实现，后续配置 Key 即可启用。
 - 阶段 5 内容评分复用同一 DeepSeek 客户端（`temperature=0.1`、`prompt_version=content-score-v1`），一次只评一个维度，要求返回 `{score, evidence, hit_points, miss_points}` 且 `evidence` 必须引用回答原句；校验失败或请求失败重试 1 次后降级为规则评分（`rule-fallback-v1` / `rule-content-v1` / `temperature=0.0`），并记录 `scoring_llm` 降级事件；RAG 检索失败时记录 `scoring_rag` 事件并仅依据回答与参考要点评分
 - 阶段 5 验收环境同样未配置真实 DeepSeek Key，评分报告以规则降级路径完整验证；表达 3 维始终由语音原始特征规则映射（`rule-expression-v1` / `expr-map-v1`），不依赖 LLM
+- 阶段 7 对降级全链路做了故障注入验证：临时设置无效 `DEEPSEEK_API_KEY` 与不可达 `DEEPSEEK_BASE_URL`（模拟 LLM 请求失败）、不可达 `EMBEDDING_BASE_URL`（模拟 RAG 不可用）、`ASR_MODE=disabled`（模拟 ASR 关闭）后完成文字与语音面试并评估：会话 `degraded_events`、报告与审计均记录对应事件，面试与报告仍可完成；恢复 `.env` 后 `GET /admin/model-config` 重新显示真实密钥/模式状态
 
 ## Embedding 配置
 
@@ -387,12 +457,14 @@ mock-interview-system/
 │   │       ├── 0003_interview.py     # 会话、问答流水、审计日志
 │   │       ├── 0004_voice.py         # 语音转写状态与音频 MIME 类型
 │   │       ├── 0005_evaluation.py    # 逐维评估记录与报告
-│   │       └── 0006_feedback.py      # 短板诊断、练习计划与任务
+│   │       ├── 0006_feedback.py      # 短板诊断、练习计划与任务
+│   │       └── 0007_admin.py         # 模型配置登记表
 │   ├── app/
 │   │   ├── main.py
 │   │   ├── api/
 │   │   │   ├── admin_catalog.py      # 岗位/技能节点/能力维度 CRUD
 │   │   │   ├── admin_content.py      # 题库/导入/资源/知识导入
+│   │   │   ├── admin_system.py       # 统计、模型配置、审计日志
 │   │   │   ├── auth.py
 │   │   │   ├── deps.py
 │   │   │   ├── evaluation.py         # 触发评估、报告查询、Markdown/PDF 导出
@@ -416,6 +488,7 @@ mock-interview-system/
 │   │   │   ├── common.py
 │   │   │   ├── evaluation.py         # 逐题评分与报告响应模型
 │   │   │   ├── feedback.py           # 诊断/推荐/计划/成长/复测对比响应模型
+│   │   │   ├── system.py             # 管理统计/模型配置/审计/删除响应模型
 │   │   │   └── interview.py          # 会话/作答/决策/回放模型
 │   │   ├── seed_data/
 │   │   │   ├── java_catalog.py / java_questions.py / java_knowledge.py
@@ -436,7 +509,8 @@ mock-interview-system/
 │   │   │   ├── scoring_engine.py     # 内容 4 维 LLM/规则评分与表达 3 维映射
 │   │   │   ├── evaluation.py         # 逐题评估编排、权重归一、同岗位均值与反馈
 │   │   │   ├── report_export.py      # Markdown 与 reportlab PDF 报告导出
-│   │   │   └── feedback.py           # 短板诊断、资源推荐、周计划、成长曲线与复测
+│   │   │   ├── feedback.py           # 短板诊断、资源推荐、周计划、成长曲线与复测
+│   │   │   └── system_admin.py       # 统计、模型配置、审计查询与本人数据删除
 │   │   └── scripts/
 │   │       ├── seed_users.py
 │   │       └── seed_catalog.py
@@ -462,6 +536,7 @@ mock-interview-system/
 │   │   ├── feedback/
 │   │   │   ├── page.tsx              # 闭环反馈：诊断/推荐/计划/成长曲线/复测
 │   │   │   └── retest/page.tsx       # 复测对比页
+│   │   ├── admin/page.tsx            # 系统管理：统计/模型配置/审计/备份说明
 │   │   ├── page.tsx
 │   │   ├── layout.tsx
 │   │   ├── globals.css
@@ -478,6 +553,8 @@ mock-interview-system/
 │   ├── tailwind.config.ts
 │   ├── tsconfig.json
 │   └── .dockerignore
+├── scripts/
+│   └── backup_db.sh                  # PostgreSQL pg_dump + gzip 备份脚本
 ├── .env.example
 ├── .gitignore
 ├── .gitattributes
@@ -567,5 +644,6 @@ npm run dev
 - ASR 关闭或异常时不保存音频，自动切换文字作答并在会话/前端明确提示
 - 评估报告、逐题评分与导出接口仅创建本场面试的学生本人可访问；教师访问返回 403，管理员/其他学生因非本人返回 403，未登录返回 401
 - 闭环反馈所有接口仅学生本人可用：教师与管理员 403；诊断、计划仅聚合本人数据；任务修改与前测/后测对比校验归属；他人任务/场次 403；不返回其他学生明细
+- 系统管理统计、模型配置与审计日志仅 admin 可访问（学生/教师 403）；模型配置接口只返回密钥是否配置，不返回 `.env` 中任何密钥明文；`DELETE /me/data` 仅删除当前用户本人数据，删除前先清理私有卷加密音频文件，操作不可恢复并写入审计；教师汇总接口仍仅返回班级聚合信息
 - 文字作答场次的表达 3 维明确标注「无语音数据」，不以默认分或编造分填充；规则降级评分在会话、报告与导出中明确标注模型名、提示词版本与温度
 - 演示账号密码仅用于本地验收，部署前必须关闭种子并修改

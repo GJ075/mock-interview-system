@@ -8,6 +8,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import {
   api,
   ApiError,
+  DeleteMyDataResponse,
   SessionList,
   TeacherClassSummary,
   UpdateMePayload,
@@ -81,6 +82,10 @@ export default function MePage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteResult, setDeleteResult] = useState<DeleteMyDataResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -202,6 +207,28 @@ export default function MePage() {
   function handleLogout() {
     clearStoredToken();
     router.replace("/login");
+  }
+
+  async function handleDeleteMyData() {
+    if (!token || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const result = await api.deleteMyData(token);
+      setDeleteResult(result);
+      setDeleteOpen(false);
+      const refreshed = await api.mySessions(token);
+      setSessions(refreshed);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearStoredToken();
+        router.replace("/login");
+        return;
+      }
+      setDeleteError(err instanceof ApiError ? err.message : "删除数据失败，请稍后重试");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   if (loading) {
@@ -369,8 +396,14 @@ export default function MePage() {
                   </p>
                   <h2 className="mt-2 font-display text-2xl text-[#5d2a1c]">管理员账号</h2>
                   <p className="mt-3 text-sm leading-7 text-[#7d4b3d]">
-                    管理员可查看任意用户资料以执行权限核验；岗位、题库与系统配置管理将在后续阶段接入。
+                    管理员可查看任意用户资料；岗位、题库、统计、模型配置与审计日志管理已接入系统管理页面。
                   </p>
+                  <Link
+                    href="/admin"
+                    className="mt-5 inline-flex rounded-sm bg-[#173f33] px-5 py-2.5 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
+                  >
+                    进入系统管理 →
+                  </Link>
                 </section>
               )}
             </div>
@@ -604,8 +637,79 @@ export default function MePage() {
             )}
           </section>
 
+          {user.role === "student" && (
+            <section className="mt-6 rounded-2xl border border-[#a24c2f]/25 bg-[#f8ece5] p-6 sm:p-8">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <p className="text-[11px] font-semibold tracking-[0.2em] text-[#a24c2f]">
+                    DATA & PRIVACY
+                  </p>
+                  <h2 className="mt-2 font-display text-2xl text-[#5d2a1c]">数据删除与隐私</h2>
+                  <p className="mt-2 max-w-2xl text-sm leading-7 text-[#7d4b3d]">
+                    可一键删除本人全部面试会话、问答与评估记录、评估报告、短板诊断、练习计划，以及私有卷中对应的加密音频文件；账号资料与审计日志保留，操作不可恢复。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteOpen(true);
+                    setDeleteError(null);
+                  }}
+                  disabled={deleting}
+                  className="rounded-sm border border-[#a24c2f]/40 bg-[#fdfbf7] px-5 py-2.5 text-sm font-medium text-[#8f3523] transition hover:bg-[#f7e4de] disabled:opacity-60"
+                >
+                  删除我的面试数据
+                </button>
+              </div>
+              {deleteError && (
+                <p role="alert" className="mt-3 text-sm text-[#8f3523]">
+                  {deleteError}
+                </p>
+              )}
+              {deleteResult && (
+                <div className="mt-4 rounded-xl border border-[#173f33]/12 bg-[#fdfbf7] px-4 py-3 text-xs leading-6 text-[#33473d]" data-testid="delete-result">
+                  <p className="font-semibold text-[#1f5a45]">{deleteResult.message}</p>
+                  <p className="mt-1 font-mono text-[11px] text-[#637068]">
+                    删除统计：面试 {deleteResult.deleted.sessions ?? 0} 场 · 问答 {deleteResult.deleted.turns ?? 0} 轮 · 评估{" "}
+                    {deleteResult.deleted.evaluations ?? 0} 条 · 报告 {deleteResult.deleted.reports ?? 0} 份 · 诊断{" "}
+                    {deleteResult.deleted.diagnoses ?? 0} 份 · 计划 {deleteResult.deleted.practice_plans ?? 0} 份 · 加密音频文件{" "}
+                    {deleteResult.deleted.audio_files_deleted ?? 0}/{deleteResult.deleted.audio_files_found ?? 0} 个已删除
+                  </p>
+                </div>
+              )}
+              {deleteOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#17231e]/50 px-4" role="dialog" aria-modal="true" aria-label="确认删除我的面试数据">
+                  <div className="w-full max-w-md rounded-2xl border border-[#173f33]/15 bg-[#fbf9f4] p-6 shadow-paper">
+                    <h3 className="font-display text-2xl text-[#5d2a1c]">确认删除全部面试数据？</h3>
+                    <p className="mt-3 text-sm leading-7 text-[#637068]">
+                      将删除你的 {sessions.total} 场面试及关联问答、评估报告、短板诊断、练习计划与加密音频文件，删除后无法恢复；账号资料与审计日志保留。
+                    </p>
+                    <div className="mt-5 flex flex-wrap justify-end gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setDeleteOpen(false)}
+                        disabled={deleting}
+                        className="rounded-sm border border-[#173f33]/20 px-4 py-2 text-sm font-medium text-[#33473d] disabled:opacity-60"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeleteMyData}
+                        disabled={deleting}
+                        className="rounded-sm bg-[#8f3523] px-4 py-2 text-sm font-medium text-[#fdfbf7] transition hover:bg-[#7a2c1e] disabled:opacity-60"
+                      >
+                        {deleting ? "正在删除数据与音频…" : "确认删除"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-[#173f33]/10 pt-5 text-xs text-[#78847c]">
-            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 6 闭环反馈</span>
+            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 7 系统管理与降级安全</span>
             <span className="font-mono">FastAPI · JWT · PostgreSQL 16</span>
           </footer>
         </main>

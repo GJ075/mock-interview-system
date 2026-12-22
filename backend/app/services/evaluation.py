@@ -496,8 +496,11 @@ async def evaluate_session(
             "scored_turns": len(scored_turns),
             "evaluation_count": len(eval_objects),
             "content_models": content_models,
+            "llm_fallback_used": llm_fallback_used,
+            "rag_available": rag_available,
             "expression_available": expression_available,
             "peer_sample_size": peer_snapshot.get("sample_size", 0),
+            "degraded_events": list(session.degraded_events or []),
         },
     )
     await db.commit()

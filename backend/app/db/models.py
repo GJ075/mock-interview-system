@@ -491,3 +491,29 @@ class PlanTask(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class ModelConfig(Base):
+    __tablename__ = "model_configs"
+    __table_args__ = (
+        UniqueConstraint("provider", name="uq_model_configs_provider"),
+        CheckConstraint("quota IS NULL OR quota >= 0", name="ck_model_configs_quota"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    degrade_policy: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )

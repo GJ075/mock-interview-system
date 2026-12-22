@@ -7,6 +7,8 @@ from app.db.models import User
 from app.db.session import get_db
 from app.schemas.auth import UpdateMeRequest
 from app.schemas.common import SessionListOut, UserOut
+from app.schemas.system import DeleteMyDataOut
+from app.services import system_admin as system_admin_service
 from app.services.interview import list_user_sessions
 
 router = APIRouter(tags=["me"])
@@ -47,3 +49,11 @@ async def get_my_sessions(
     db: AsyncSession = Depends(get_db),
 ) -> SessionListOut:
     return await list_user_sessions(db, current_user)
+
+
+@router.delete("/me/data", response_model=DeleteMyDataOut)
+async def delete_my_data(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DeleteMyDataOut:
+    return await system_admin_service.delete_my_data(db, current_user)

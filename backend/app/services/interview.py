@@ -752,6 +752,7 @@ async def create_session(
             "interviewer_style": payload.interviewer_style,
             "mode": payload.mode,
             "question_ids": [item["question_id"] for item in plan],
+            "degraded_events": list(session.degraded_events or []),
         },
     )
     await db.commit()
@@ -850,7 +851,7 @@ async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut
             db,
             user.id,
             "followup_decision",
-            {"session_id": session.id, "turn_id": last_turn.id, **record},
+            {"session_id": session.id, "turn_id": last_turn.id, "degraded_events": list(session.degraded_events or []), **record},
         )
         await _audit(
             db,
@@ -915,7 +916,7 @@ async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut
             db,
             user.id,
             "followup_decision",
-            {"session_id": session.id, "turn_id": last_turn.id, **record},
+            {"session_id": session.id, "turn_id": last_turn.id, "degraded_events": list(session.degraded_events or []), **record},
         )
         await db.commit()
         detail = await get_session_detail(db, session.id, user)
