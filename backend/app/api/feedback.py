@@ -55,7 +55,10 @@ async def create_plan(
     db: AsyncSession = Depends(get_db),
 ) -> PlanOut:
     position_id = payload.position_id if payload is not None else None
-    return await feedback_service.create_plan(db, current_user, position_id)
+    regenerate = payload.regenerate if payload is not None else False
+    return await feedback_service.create_plan(
+        db, current_user, position_id, regenerate=regenerate
+    )
 
 
 @router.patch("/plan/tasks/{task_id}", response_model=PlanTaskOut)

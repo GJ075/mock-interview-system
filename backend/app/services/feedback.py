@@ -1,7 +1,8 @@
-from collections import defaultdict
+import hashlib
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -279,6 +280,9 @@ async def _aggregate_skill_nodes(
                 "turn_count": len(values),
                 "question_count": len(node["questions"]),
                 "sessions": sorted(node["sessions"]),
+                # 样本量：该节点实际出现的已评轮次 / 场次，不等于诊断依据场次总数。
+                "sample_turns": len(values),
+                "sample_sessions": len(node["sessions"]),
             }
         )
     aggregates.sort(
@@ -340,6 +344,7 @@ def _dimension_stats(
                 overall_mean=overall_mean,
                 gap=gap,
                 below_mean=below_mean,
+                sample_sessions=len(sessions_by_dim[dimension]),
             )
         )
         if below_mean:
@@ -353,6 +358,7 @@ def _dimension_stats(
                     below_mean=True,
                     peer_avg=peer_avg,
                     sessions=sorted(sessions_by_dim[dimension]),
+                    sample_sessions=len(sessions_by_dim[dimension]),
                 )
             )
 
@@ -443,6 +449,9 @@ async def get_diagnosis(
         f"（依据场次 {sessions_text}）聚合：技能节点失分率 = 100 − 该节点已评作答轮次内容得分均值"
         "（内容 4 维按岗位权重归一），取失分率前 3 节点；维度均值为依据场次各维度得分均值，"
         "低于本人各维度总均值的维度列为短板；文字场次无语音数据，表达 3 维仅统计含语音数据的场次。"
+        "每个短板节点标注样本量 sample_turns（该节点已评轮次）与 sample_sessions"
+        "（该节点实际出现的场次）：节点可能只在依据场次中的部分场次出现，"
+        "其失分率只按该节点实际样本计算，不代表全部依据场次均出现该节点。"
     )
     return DiagnosisOut(
         id=diagnosis.id,
@@ -458,24 +467,38 @@ async def get_diagnosis(
     )
 
 
+def _node_sample(node: SkillNodeWeaknessOut) -> tuple[int, int]:
+    """节点样本量（轮次, 场次）；旧诊断无 sample_* 字段时按 turn_count/sessions 兜底。"""
+    sample_turns = node.sample_turns or node.turn_count
+    sample_sessions = node.sample_sessions or len(node.sessions)
+    return sample_turns, sample_sessions
+
+
 def _fill_reason(
-    resource: Resource, node_name: str, recent_sessions: int, loss_rate: float
+    resource: Resource,
+    node_name: str,
+    sample_sessions: int,
+    sample_turns: int,
+    loss_rate: float,
 ) -> str:
+    # recent_sessions 占位符填该节点实际出现的场次（而非诊断依据场次总数），
+    # 避免节点只出现 1 轮时文案误称"最近 2 场"；末尾再标注完整样本量。
     template = resource.reason_template or (
         "你在「{skill_node}」节点最近 {recent_sessions} 场面试中的失分率为 "
         "{failure_rate}%，建议通过本资源针对性补强。"
     )
     try:
-        return template.format(
+        text = template.format(
             skill_node=node_name,
-            recent_sessions=recent_sessions,
+            recent_sessions=sample_sessions,
             failure_rate=f"{loss_rate:.1f}",
         )
     except (KeyError, IndexError, ValueError):
-        return (
-            f"你在「{node_name}」节点最近 {recent_sessions} 场面试中的失分率为 "
+        text = (
+            f"你在「{node_name}」节点最近 {sample_sessions} 场面试中的失分率为 "
             f"{loss_rate:.1f}%，建议通过本资源针对性补强。"
         )
+    return f"{text}（该节点样本：{sample_sessions} 场、{sample_turns} 轮已评作答。）"
 
 
 async def get_recommendations(
@@ -501,9 +524,9 @@ async def get_recommendations(
         for resource in rows:
             resources_by_node[resource.skill_node_id].append(resource)
 
-    recent_sessions = len(diagnosis.based_on_sessions or [])
     recommendations: list[SkillNodeRecommendationOut] = []
     for node in weak_nodes:
+        sample_turns, sample_sessions = _node_sample(node)
         items: list[ResourceRecommendationOut] = []
         for resource in resources_by_node.get(node.skill_node_id, []):
             items.append(
@@ -514,7 +537,11 @@ async def get_recommendations(
                     url=resource.url,
                     content=resource.content,
                     reason=_fill_reason(
-                        resource, node.skill_node_name, recent_sessions, node.loss_rate
+                        resource,
+                        node.skill_node_name,
+                        sample_sessions,
+                        sample_turns,
+                        node.loss_rate,
                     ),
                 )
             )
@@ -526,6 +553,8 @@ async def get_recommendations(
                 loss_rate=node.loss_rate,
                 turn_count=node.turn_count,
                 sessions=node.sessions,
+                sample_turns=sample_turns,
+                sample_sessions=sample_sessions,
                 resources=items,
             )
         )
@@ -539,14 +568,11 @@ async def get_recommendations(
         weak_dimensions=weak_dims,
         recommendations=recommendations,
         note=(
-            "资源推荐仅按短板节点从 resources 资源池匹配；推荐理由中的最近场次失分率来自"
-            "依据场次的真实聚合结果，不使用模板数字或编造数据。"
+            "资源推荐仅按短板节点从 resources 资源池匹配；推荐理由中的场次与失分率来自"
+            "该节点在依据场次中的实际样本（sample_sessions 场、sample_turns 轮）的真实聚合结果，"
+            "不使用模板数字或编造数据。"
         ),
     )
-
-
-def _week_start(day: date) -> date:
-    return day - timedelta(days=day.weekday())
 
 
 async def _load_plan_out(db: AsyncSession, plan: PracticePlan, position: Position) -> PlanOut:
@@ -634,27 +660,61 @@ async def get_plan(
 
 
 async def create_plan(
-    db: AsyncSession, user: User, position_id: int | None
+    db: AsyncSession,
+    user: User,
+    position_id: int | None,
+    regenerate: bool = False,
 ) -> PlanOut:
     _require_student(user)
     position = await _resolve_position(db, user, position_id)
     diagnosis, _dimension_averages, weak_nodes, _weak_dims = await _ensure_diagnosis(
         db, user, position
     )
-    week_start = _week_start(_today())
-    existing = (
-        await db.execute(
-            select(PracticePlan).where(
-                PracticePlan.user_id == user.id,
-                PracticePlan.position_id == position.id,
-                PracticePlan.week_start == week_start,
+    # 计划从生成日起排 7 天（生成日 .. 生成日+6），不再对齐到周一~周日；
+    # PracticePlan.week_start 存生成日，week_end = week_start + 6。
+    today = _today()
+    week_start = today
+    existing_plans = list(
+        (
+            await db.scalars(
+                select(PracticePlan)
+                .where(
+                    PracticePlan.user_id == user.id,
+                    PracticePlan.position_id == position.id,
+                )
+                .order_by(PracticePlan.week_start.desc(), PracticePlan.id.desc())
             )
-        )
-    ).scalar_one_or_none()
-    if existing is not None:
-        return await _load_plan_out(db, existing, position)
+        ).all()
+    )
+    covering = next(
+        (
+            plan
+            for plan in existing_plans
+            if plan.week_start <= today <= plan.week_start + timedelta(days=6)
+        ),
+        None,
+    )
+    if covering is not None and not regenerate:
+        return await _load_plan_out(db, covering, position)
     if not weak_nodes:
+        # 先校验可生成再删旧计划，避免 regenerate 失败时把旧计划也删掉。
         raise AppError("NO_WEAK_NODES", "当前没有可用于生成计划的短板节点", 409)
+    deleted_plan_ids: list[int] = []
+    if regenerate:
+        # 只删覆盖今天的旧计划（即本会被直接返回的那份），过期历史计划保留。
+        deleted_plan_ids = [
+            plan.id
+            for plan in existing_plans
+            if plan.week_start <= today <= plan.week_start + timedelta(days=6)
+        ]
+    if deleted_plan_ids:
+        await db.execute(
+            delete(PlanTask).where(PlanTask.plan_id.in_(deleted_plan_ids))
+        )
+        await db.execute(
+            delete(PracticePlan).where(PracticePlan.id.in_(deleted_plan_ids))
+        )
+        await db.flush()
 
     node_ids = [node.skill_node_id for node in weak_nodes]
     resources = list(
@@ -756,6 +816,9 @@ async def create_plan(
             "plan_id": plan.id,
             "position_id": position.id,
             "week_start": week_start.isoformat(),
+            "week_end": (week_start + timedelta(days=6)).isoformat(),
+            "regenerate": regenerate,
+            "deleted_plan_ids": deleted_plan_ids,
             "task_count": sum(len(day) for day in week_days),
             "diagnosis_id": diagnosis.id,
             "based_on_sessions": list(diagnosis.based_on_sessions or []),
@@ -977,6 +1040,36 @@ async def _build_parallel_plan(
         for item in pre_plan
         if item.get("question_id") is not None
     }
+    # 历史复测已用题：该用户此前所有复测场（is_retest_of 非空）的题目计划，
+    # 本次平行题优先排除，避免多次复测反复抽到同一批平行题。
+    history_plans = list(
+        (
+            await db.scalars(
+                select(InterviewSession.question_plan).where(
+                    InterviewSession.user_id == pre_session.user_id,
+                    InterviewSession.position_id == pre_session.position_id,
+                    InterviewSession.is_retest_of.is_not(None),
+                )
+            )
+        ).all()
+    )
+    history_used: Counter[int] = Counter()
+    for plan in history_plans:
+        for item in plan or []:
+            if isinstance(item, dict) and item.get("question_id") is not None:
+                history_used[int(item["question_id"])] += 1
+    retest_round = len(history_plans)
+
+    def _rotation_key(candidate_id: int, pre_question_id: int) -> int:
+        # hash 轮换：同匹配等级/难度差内按种子打散，不再固定取最小 id；
+        # 种子含用户、前测场、轮次与前测题，换一场/一轮即换一批平行题，
+        # 同一请求内结果确定可复现。
+        seed = (
+            f"{pre_session.user_id}:{pre_session.id}:{retest_round}:"
+            f"{pre_question_id}:{candidate_id}"
+        )
+        return int(hashlib.sha256(seed.encode()).hexdigest()[:16], 16)
+
     chosen_ids: set[int] = set()
     post_plan: list[dict] = []
     parallel: list[ParallelQuestionOut] = []
@@ -1000,27 +1093,45 @@ async def _build_parallel_plan(
         )
         pre_stem = pre_item.get("stem") or (pre_meta["stem"] if pre_meta is not None else "")
 
-        best: tuple[tuple[int, int, int], dict, str, str] | None = None
-        for candidate in candidates:
-            if candidate["question_id"] in chosen_ids or candidate["question_id"] in pre_question_ids:
-                continue
-            match = _match_level(
-                candidate,
-                int(pre_node_id) if pre_node_id is not None else None,
-                str(pre_category) if pre_category is not None else None,
-                int(pre_difficulty) if pre_difficulty is not None else None,
-            )
-            if match is None:
-                continue
-            level, match_code = match
-            diff_gap = (
-                abs(candidate["difficulty"] - int(pre_difficulty))
-                if pre_difficulty is not None
-                else 0
-            )
-            key = (level, diff_gap, candidate["question_id"])
-            if best is None or key < best[0]:
-                best = (key, candidate, match_code, RETEST_MATCH_LABELS.get(match_code, match_code))
+        best: tuple[tuple[int, int, int, int], dict, str, str] | None = None
+        # 两趟：第一趟排除历史复测已用题；仅当可用池耗尽（无任何候选）时
+        # 第二趟才允许复用历史题，并按历史使用次数升序轮换，避免复测直接失败。
+        for allow_history in (False, True):
+            for candidate in candidates:
+                candidate_id = candidate["question_id"]
+                if candidate_id in chosen_ids or candidate_id in pre_question_ids:
+                    continue
+                if not allow_history and candidate_id in history_used:
+                    continue
+                match = _match_level(
+                    candidate,
+                    int(pre_node_id) if pre_node_id is not None else None,
+                    str(pre_category) if pre_category is not None else None,
+                    int(pre_difficulty) if pre_difficulty is not None else None,
+                )
+                if match is None:
+                    continue
+                level, match_code = match
+                diff_gap = (
+                    abs(candidate["difficulty"] - int(pre_difficulty))
+                    if pre_difficulty is not None
+                    else 0
+                )
+                key = (
+                    level,
+                    diff_gap,
+                    history_used.get(candidate_id, 0),
+                    _rotation_key(candidate_id, pre_question_id),
+                )
+                if best is None or key < best[0]:
+                    best = (
+                        key,
+                        candidate,
+                        match_code,
+                        RETEST_MATCH_LABELS.get(match_code, match_code),
+                    )
+            if best is not None:
+                break
         if best is None:
             raise AppError(
                 "INSUFFICIENT_QUESTIONS",

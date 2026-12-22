@@ -15,6 +15,11 @@ class SkillNodeWeaknessOut(BaseModel):
     turn_count: int
     question_count: int
     sessions: list[int] = Field(default_factory=list)
+    # 样本量标注：该节点实际出现的已评轮次 / 场次数（可能小于诊断依据场次总数，
+    # 如节点只在近 2 场中的 1 场出现 1 轮时 sample_turns=1、sample_sessions=1）。
+    # 旧诊断 JSON 无此字段时默认 0，服务层会按 turn_count/sessions 兜底推导。
+    sample_turns: int = 0
+    sample_sessions: int = 0
 
 
 class DimensionWeaknessOut(BaseModel):
@@ -26,6 +31,7 @@ class DimensionWeaknessOut(BaseModel):
     below_mean: bool = True
     peer_avg: float | None = None
     sessions: list[int] = Field(default_factory=list)
+    sample_sessions: int = 0
 
 
 class DimensionAverageOut(BaseModel):
@@ -36,6 +42,7 @@ class DimensionAverageOut(BaseModel):
     overall_mean: float
     gap: float
     below_mean: bool
+    sample_sessions: int = 0
 
 
 class DiagnosisOut(BaseModel):
@@ -67,6 +74,8 @@ class SkillNodeRecommendationOut(BaseModel):
     loss_rate: float
     turn_count: int
     sessions: list[int] = Field(default_factory=list)
+    sample_turns: int = 0
+    sample_sessions: int = 0
     resources: list[ResourceRecommendationOut] = Field(default_factory=list)
 
 
@@ -84,6 +93,9 @@ class RecommendationsOut(BaseModel):
 
 class PlanCreateRequest(BaseModel):
     position_id: int | None = Field(default=None, ge=1)
+    # True 时删除该岗位已有练习计划并从生成日起重新排 7 天；False 时
+    # 若已有覆盖今天的计划则直接返回该计划，不重复创建。
+    regenerate: bool = False
 
 
 class PlanTaskUpdateRequest(BaseModel):

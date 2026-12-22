@@ -38,7 +38,13 @@ JAVA_CATALOG = {
             "name": "Java 语言基础",
             "weight": 0.08,
             "children": [
-                {"name": "面向对象与封装", "weight": 0.04},
+                {
+                    "name": "面向对象与封装",
+                    "weight": 0.04,
+                    "children": [
+                        {"name": "接口、抽象类与多态设计", "weight": 0.02},
+                    ],
+                },
                 {"name": "异常与泛型", "weight": 0.04},
             ],
         },
@@ -46,7 +52,13 @@ JAVA_CATALOG = {
             "name": "集合框架",
             "weight": 0.08,
             "children": [
-                {"name": "List/Set/Map 原理", "weight": 0.04},
+                {
+                    "name": "List/Set/Map 原理",
+                    "weight": 0.04,
+                    "children": [
+                        {"name": "HashMap 源码与树化", "weight": 0.02},
+                    ],
+                },
                 {"name": "集合源码与并发容器", "weight": 0.04},
             ],
         },
@@ -82,14 +94,26 @@ JAVA_CATALOG = {
                         {"name": "垃圾回收器与调优", "weight": 0.04},
                     ],
                 },
-                {"name": "类加载与性能调优", "weight": 0.05},
+                {
+                    "name": "类加载与性能调优",
+                    "weight": 0.05,
+                    "children": [
+                        {"name": "JVM 故障诊断与火焰图", "weight": 0.025},
+                    ],
+                },
             ],
         },
         {
             "name": "Spring 生态",
             "weight": 0.18,
             "children": [
-                {"name": "Spring IoC与AOP", "weight": 0.09},
+                {
+                    "name": "Spring IoC与AOP",
+                    "weight": 0.09,
+                    "children": [
+                        {"name": "Bean 生命周期与循环依赖", "weight": 0.045},
+                    ],
+                },
                 {"name": "Spring Boot与MVC", "weight": 0.09},
             ],
         },
@@ -104,7 +128,13 @@ JAVA_CATALOG = {
                         {"name": "SQL优化与执行计划", "weight": 0.06},
                     ],
                 },
-                {"name": "Redis缓存设计", "weight": 0.09},
+                {
+                    "name": "Redis缓存设计",
+                    "weight": 0.09,
+                    "children": [
+                        {"name": "缓存一致性与分布式锁", "weight": 0.045},
+                    ],
+                },
             ],
         },
         {
@@ -112,7 +142,13 @@ JAVA_CATALOG = {
             "weight": 0.18,
             "children": [
                 {"name": "消息队列", "weight": 0.09},
-                {"name": "微服务与网关", "weight": 0.09},
+                {
+                    "name": "微服务与网关",
+                    "weight": 0.09,
+                    "children": [
+                        {"name": "分布式事务与一致性", "weight": 0.045},
+                    ],
+                },
             ],
         },
     ],
@@ -207,6 +243,12 @@ JAVA_CATALOG = {
         ("数据库与缓存/Redis缓存设计", "Redis 缓存异常与持久化方案", "知识点", "整理穿透、击穿、雪崩的成因与解决方案，掌握 RDB/AOF 取舍、过期删除与内存淘汰策略。"),
         ("分布式与微服务", "分布式系统稳定性面试包", "知识点", "围绕消息队列、幂等、限流熔断、服务降级与链路追踪准备场景化回答，突出权衡而非堆砌名词。"),
         ("分布式与微服务/消息队列", "消息队列可靠性、幂等与顺序", "知识点", "从生产者确认、Broker 持久化、消费者手动确认梳理消息丢失场景，并说明去重表与顺序消息的约束。"),
+        ("Java 语言基础/面向对象与封装/接口、抽象类与多态设计", "接口与抽象类的取舍", "知识点", "对比接口与抽象类在多继承、状态持有、默认方法与演进兼容上的差异，准备一个用接口隔离变化点的重构例子。"),
+        ("集合框架/List/Set/Map 原理/HashMap 源码与树化", "HashMap 树化与扩容源码走读", "面试题", "按 put、resize、treeifyBin 三条主线走读 JDK8 HashMap，讲清树化阈值 8、最小树化容量 64 与退化阈值 6。"),
+        ("JVM/类加载与性能调优/JVM 故障诊断与火焰图", "火焰图与低延迟 GC 调优", "知识点", "练习用 async-profiler 生成 CPU/alloc 火焰图，区分分配速率过高、晋升过快与停顿目标冲突，说明 G1/ZGC 的选型边界。"),
+        ("Spring 生态/Spring IoC与AOP/Bean 生命周期与循环依赖", "三级缓存解决循环依赖", "面试题", "口述 singletonObjects、earlySingletonObjects、singletonFactories 三级缓存的协作过程，以及构造器注入为何无法解决循环依赖。"),
+        ("数据库与缓存/Redis缓存设计/缓存一致性与分布式锁", "缓存一致性与分布式锁实践", "知识点", "整理 Cache Aside、延迟双删、binlog 订阅删除的一致性取舍，以及 Redisson 看门狗续期、锁误删防护与 fencing token。"),
+        ("分布式与微服务/微服务与网关/分布式事务与一致性", "分布式事务方案对比", "知识点", "对比 2PC/XA、TCC、Saga、本地消息表与事务消息在一致性强度、侵入性与补偿复杂度上的取舍，准备一个下单链路案例。"),
         ("分布式与微服务/微服务与网关", "微服务雪崩治理与网关职责", "知识点", "说明超时、重试、熔断、限流、隔离舱与降级的组合使用，以及网关鉴权、路由与灰度发布职责。"),
         ("Java 语言基础", "面试开场与自我介绍表达框架", "沟通技巧", "用 STAR 法则组织开场与经历介绍：先给结论与岗位匹配点，再按情境、任务、行动、结果展开，控制在一分钟内并留下可追问的技术细节。", "https://www.themuse.com/advice/star-interview-method"),
         ("Spring 生态/Spring Boot与MVC", "技术问题回答的结构化表达方法", "沟通技巧", "回答技术题时先复述问题与结论，再分层解释原理、边界与实践，最后用项目证据收束；遇到不确定的点明确说明假设，避免堆砌名词。", "https://www.techinterviewhandbook.org/behavioral-interview/"),

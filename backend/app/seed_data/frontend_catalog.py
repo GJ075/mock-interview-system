@@ -39,14 +39,26 @@ FRONTEND_CATALOG = {
             "weight": 0.08,
             "children": [
                 {"name": "语义化与可访问性", "weight": 0.04},
-                {"name": "布局与响应式", "weight": 0.04},
+                {
+                    "name": "布局与响应式",
+                    "weight": 0.04,
+                    "children": [
+                        {"name": "CSS 现代布局与容器查询", "weight": 0.02},
+                    ],
+                },
             ],
         },
         {
             "name": "JavaScript 核心",
             "weight": 0.16,
             "children": [
-                {"name": "作用域与原型", "weight": 0.08},
+                {
+                    "name": "作用域与原型",
+                    "weight": 0.08,
+                    "children": [
+                        {"name": "闭包与内存管理", "weight": 0.04},
+                    ],
+                },
                 {
                     "name": "异步与事件循环",
                     "weight": 0.08,
@@ -61,14 +73,26 @@ FRONTEND_CATALOG = {
             "weight": 0.1,
             "children": [
                 {"name": "类型系统", "weight": 0.05},
-                {"name": "泛型与类型体操", "weight": 0.05},
+                {
+                    "name": "泛型与类型体操",
+                    "weight": 0.05,
+                    "children": [
+                        {"name": "条件类型与 infer", "weight": 0.025},
+                    ],
+                },
             ],
         },
         {
             "name": "前端框架",
             "weight": 0.2,
             "children": [
-                {"name": "组件与状态管理", "weight": 0.1},
+                {
+                    "name": "组件与状态管理",
+                    "weight": 0.1,
+                    "children": [
+                        {"name": "微前端与模块联邦", "weight": 0.05},
+                    ],
+                },
                 {
                     "name": "渲染机制与路由",
                     "weight": 0.1,
@@ -103,14 +127,26 @@ FRONTEND_CATALOG = {
                         {"name": "Core Web Vitals 与优化", "weight": 0.04},
                     ],
                 },
-                {"name": "渲染性能与监控", "weight": 0.07},
+                {
+                    "name": "渲染性能与监控",
+                    "weight": 0.07,
+                    "children": [
+                        {"name": "长任务拆分与调度", "weight": 0.035},
+                    ],
+                },
             ],
         },
         {
             "name": "网络与安全",
             "weight": 0.2,
             "children": [
-                {"name": "HTTP 与浏览器缓存", "weight": 0.1},
+                {
+                    "name": "HTTP 与浏览器缓存",
+                    "weight": 0.1,
+                    "children": [
+                        {"name": "HTTP2 与 HTTP3 请求优化", "weight": 0.05},
+                    ],
+                },
                 {
                     "name": "前端安全",
                     "weight": 0.1,
@@ -212,6 +248,12 @@ FRONTEND_CATALOG = {
         ("网络与安全", "浏览器网络与安全知识地图", "知识点", "串联 HTTP/HTTPS、缓存、跨域、Cookie 安全属性、XSS、CSRF、CSP 与供应链安全，形成分层防御思路。"),
         ("网络与安全/HTTP 与浏览器缓存", "强缓存、协商缓存与跨域", "知识点", "对比 Cache-Control、ETag、Last-Modified，说明 CORS 预检、简单请求与携带凭证的限制。"),
         ("网络与安全/前端安全", "XSS、CSRF 与前端防护面试题", "面试题", "区分存储型、反射型、DOM 型 XSS 的注入点与转义策略，说明 CSRF Token、SameSite 与 Origin 校验。"),
+        ("HTML/CSS 基础/布局与响应式/CSS 现代布局与容器查询", "容器查询与现代 CSS 布局", "知识点", "掌握 container queries、:has()、subgrid 与逻辑属性的适用场景，说明组件级响应式与视口媒体查询的边界。"),
+        ("JavaScript 核心/作用域与原型/闭包与内存管理", "闭包与前端内存泄漏排查", "面试题", "练习说明闭包延长变量生命周期的机制，以及定时器、事件监听、Detached DOM 导致的泄漏如何用 Memory 面板定位。"),
+        ("TypeScript/泛型与类型体操/条件类型与 infer", "infer 提取类型实战", "知识点", "用 infer 实现 ReturnType、Parameters、Promise 解包与元组首尾元素提取，说明分布式条件类型的触发条件。"),
+        ("前端框架/组件与状态管理/微前端与模块联邦", "微前端拆分与模块联邦", "知识点", "对比 iframe、Web Components、模块联邦与路由分发在隔离性、共享依赖、通信与独立部署上的取舍。"),
+        ("性能优化/渲染性能与监控/长任务拆分与调度", "长任务拆分与 INP 优化", "面试题", "练习用 scheduler.yield、isInputPending、Web Worker 与分片渲染拆分长任务，并用 INP 与 Long Task 监控验证。"),
+        ("网络与安全/HTTP 与浏览器缓存/HTTP2 与 HTTP3 请求优化", "HTTP2 多路复用与 HTTP3", "知识点", "讲清 HTTP/2 多路复用、头部压缩与队头阻塞，HTTP/3 基于 QUIC 的 0-RTT 与连接迁移，以及对资源合并策略的影响。"),
         ("网络与安全/前端安全/内容安全策略 CSP", "CSP 策略与落地实践", "知识点", "掌握 default-src、script-src、nonce/hash、report-only 灰度与报告收集，理解 CSP 不能替代输入转义。"),
         ("HTML/CSS 基础", "面试开场与自我介绍表达框架", "沟通技巧", "用 STAR 法则组织开场与经历介绍：先给结论与岗位匹配点，再按情境、任务、行动、结果展开，控制在一分钟内并留下可追问的技术细节。", "https://www.themuse.com/advice/star-interview-method"),
         ("JavaScript 核心", "技术问题回答的结构化表达方法", "沟通技巧", "回答技术题时先复述问题与结论，再分层解释原理、边界与实践，最后用项目证据收束；遇到不确定的点明确说明假设，避免堆砌名词。", "https://www.techinterviewhandbook.org/behavioral-interview/"),
