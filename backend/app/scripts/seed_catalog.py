@@ -141,7 +141,9 @@ async def sync_resources(
     reason_template = catalog["resource_reason_template"]
     covered_nodes: set[int] = set()
 
-    for path, title, resource_type, content in catalog["resources"]:
+    for item in catalog["resources"]:
+        path, title, resource_type, content = item[:4]
+        url = item[4] if len(item) > 4 else None
         node_id = path_to_id.get(path)
         if node_id is None:
             raise ValueError(f"资源所属技能节点路径不存在：{path}")
@@ -153,14 +155,14 @@ async def sync_resources(
                     skill_node_id=node_id,
                     title=title,
                     type=resource_type,
-                    url=None,
+                    url=url,
                     content=content,
                     reason_template=reason_template,
                 )
             )
         else:
             resource.type = resource_type
-            resource.url = None
+            resource.url = url
             resource.content = content
             resource.reason_template = reason_template
 
@@ -270,6 +272,17 @@ async def seed_catalog() -> None:
                 .join(KnowledgeDoc, KnowledgeChunk.doc_id == KnowledgeDoc.id)
                 .where(KnowledgeDoc.position_id == position.id)
             )
+            resource_rows = list(
+                (
+                    await db.scalars(
+                        select(Resource)
+                        .join(SkillNode, Resource.skill_node_id == SkillNode.id)
+                        .where(SkillNode.position_id == position.id)
+                    )
+                ).all()
+            )
+            resource_types = dict(Counter(item.type for item in resource_rows))
+            resource_with_url = sum(1 for item in resource_rows if item.url)
 
             if node_count < 20:
                 raise ValueError(f"{position.code} 技能节点不足 20 个：{node_count}")
@@ -281,6 +294,19 @@ async def seed_catalog() -> None:
                 raise ValueError(f"{position.code} 题库四类数量不达标：{dict(category_counts)}")
             if doc_count < 10:
                 raise ValueError(f"{position.code} 知识文档不足 10 篇：{doc_count}")
+            if chunk_count < 100:
+                raise ValueError(f"{position.code} 知识库切片不足 100：{chunk_count}")
+            required_resource_types = {"知识点", "面试题", "沟通技巧"}
+            missing_resource_types = required_resource_types - set(resource_types)
+            if missing_resource_types:
+                raise ValueError(
+                    f"{position.code} 资源类型不齐全，缺少：{sorted(missing_resource_types)}"
+                )
+            missing_urls = [
+                item.title for item in resource_rows if item.type == "沟通技巧" and not item.url
+            ]
+            if missing_urls:
+                raise ValueError(f"{position.code} 沟通技巧资源缺少外部链接：{missing_urls}")
 
             summary_rows.append(
                 {
@@ -291,6 +317,8 @@ async def seed_catalog() -> None:
                     "questions": int(question_count),
                     "categories": dict(category_counts),
                     "resources": resource_count,
+                    "resource_types": resource_types,
+                    "resources_with_url": resource_with_url,
                     "docs": int(doc_count),
                     "chunks": int(chunk_count),
                     "reembedded_docs": reembedded,
@@ -307,19 +335,15 @@ async def seed_catalog() -> None:
                 demo_student.target_position_id = java_position_id
                 await db.commit()
 
-        total_chunks_all = sum(row["chunks"] for row in summary_rows)
-        if total_chunks_all < 100:
-            raise ValueError(f"知识库切片总数不足 100：{total_chunks_all}")
-
     print("Catalog seed finished")
     for row in summary_rows:
         print(
             f"- {row['code']}: nodes={row['nodes']}, competencies={row['competencies']}, "
-            f"questions={row['questions']} {row['categories']}, resources={row['resources']}, "
+            f"questions={row['questions']} {row['categories']}, resources={row['resources']} "
+            f"{row['resource_types']} (with_url={row['resources_with_url']}), "
             f"docs={row['docs']}, chunks={row['chunks']} "
             f"(reembedded={row['reembedded_docs']}, skipped={row['skipped_docs']})"
         )
-    print(f"Total knowledge chunks: {total_chunks_all}")
 
 
 if __name__ == "__main__":

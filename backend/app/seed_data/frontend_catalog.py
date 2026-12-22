@@ -213,6 +213,10 @@ FRONTEND_CATALOG = {
         ("网络与安全/HTTP 与浏览器缓存", "强缓存、协商缓存与跨域", "知识点", "对比 Cache-Control、ETag、Last-Modified，说明 CORS 预检、简单请求与携带凭证的限制。"),
         ("网络与安全/前端安全", "XSS、CSRF 与前端防护面试题", "面试题", "区分存储型、反射型、DOM 型 XSS 的注入点与转义策略，说明 CSRF Token、SameSite 与 Origin 校验。"),
         ("网络与安全/前端安全/内容安全策略 CSP", "CSP 策略与落地实践", "知识点", "掌握 default-src、script-src、nonce/hash、report-only 灰度与报告收集，理解 CSP 不能替代输入转义。"),
+        ("HTML/CSS 基础", "面试开场与自我介绍表达框架", "沟通技巧", "用 STAR 法则组织开场与经历介绍：先给结论与岗位匹配点，再按情境、任务、行动、结果展开，控制在一分钟内并留下可追问的技术细节。", "https://www.themuse.com/advice/star-interview-method"),
+        ("JavaScript 核心", "技术问题回答的结构化表达方法", "沟通技巧", "回答技术题时先复述问题与结论，再分层解释原理、边界与实践，最后用项目证据收束；遇到不确定的点明确说明假设，避免堆砌名词。", "https://www.techinterviewhandbook.org/behavioral-interview/"),
+        ("前端框架", "压力面试下的清晰表达与停顿控制", "沟通技巧", "面对追问先争取短暂思考时间，用“我先确认一下问题边界”组织思路；语速保持平稳，重要结论前停顿强调，遇到不会的问题如实说明已知与未知。", "https://www.indeed.com/career-advice/interviewing/interview-communication-skills"),
+        ("工程化", "面试结尾的反问与沟通技巧", "沟通技巧", "准备两到三个与团队业务、技术成长或协作方式相关的问题，避免只问薪资；反问时结合面试中聊到的内容，体现对岗位的真实兴趣与思考。", "https://www.indeed.com/career-advice/interviewing/questions-to-ask-interviewer"),
     ],
     "resource_reason_template": COMMON_REASON_TEMPLATE,
 }
