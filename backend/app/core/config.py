@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     knowledge_chunk_size: int = Field(default=450, ge=300, le=600)
     knowledge_chunk_overlap: int = Field(default=50, ge=0, le=200)
     knowledge_chunk_min_size: int = Field(default=310, ge=100, le=600)
+    knowledge_min_similarity: float = Field(default=0.35, ge=0.0, le=1.0)
 
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"

@@ -423,6 +423,11 @@ class KnowledgeSearchOut(BaseModel):
     query: str
     position_id: int
     embedding_model: str
+    embedding_mode: str = ""
+    rag_semantic: bool = True
+    rag_mode_label: str = ""
+    min_similarity: float = 0.0
+    filtered_below_threshold: int = 0
     results: list[KnowledgeSearchResult]
 
 

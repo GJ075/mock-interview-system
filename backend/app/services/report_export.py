@@ -102,6 +102,21 @@ def render_markdown(report: ReportOut) -> str:
     else:
         for dimension in EXPRESSION_ORDER:
             lines.append(f"| {dimension} | 无语音数据 | {float(weights.get(dimension, 0)) * 100:.0f}% | — |")
+    scoring = scores.get("scoring") or {}
+    if scoring:
+        rag_label = (
+            "降级：哈希检索（非语义），未引用检索片段"
+            if scoring.get("rag_semantic") is False
+            else ("语义检索可用" if scoring.get("rag_available") else "语义检索不可用（仅参考要点）")
+        )
+        lines.append("")
+        lines.append(
+            f"- Embedding 模式：{scoring.get('embedding_mode', '—')}（{scoring.get('embedding_model', '—')}）；"
+            f"RAG 模式：{scoring.get('rag_mode_label', '—')}；状态：{rag_label}；"
+            f"相似度阈值：{scoring.get('min_similarity', '—')}；"
+            f"内容评分模型：{'、'.join(scoring.get('content_models') or []) or '—'} / "
+            f"{scoring.get('content_prompt_version', '—')}"
+        )
     lines.append("")
     lines.append("## 四、同岗位均值对比")
     lines.append("")
@@ -298,6 +313,23 @@ def render_pdf(report: ReportOut) -> bytes:
         ])
     )
     story.append(dimension_table)
+    scoring = scores.get("scoring") or {}
+    if scoring:
+        rag_label = (
+            "降级：哈希检索（非语义），未引用检索片段"
+            if scoring.get("rag_semantic") is False
+            else ("语义检索可用" if scoring.get("rag_available") else "语义检索不可用（仅参考要点）")
+        )
+        story.append(
+            _p(
+                f"Embedding 模式：{scoring.get('embedding_mode', '—')}（{scoring.get('embedding_model', '—')}）；"
+                f"RAG 模式：{scoring.get('rag_mode_label', '—')}；状态：{rag_label}；"
+                f"相似度阈值：{scoring.get('min_similarity', '—')}；"
+                f"内容评分模型：{'、'.join(scoring.get('content_models') or []) or '—'} / "
+                f"{scoring.get('content_prompt_version', '—')}",
+                small_style,
+            )
+        )
 
     story.append(_p("四、同岗位均值对比", heading_style))
     story.append(_p(_peer_text(report), body_style))

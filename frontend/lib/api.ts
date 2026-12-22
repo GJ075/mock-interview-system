@@ -299,6 +299,12 @@ export type ReportDimensionScores = {
     llm_fallback_used?: boolean;
     content_prompt_version?: string;
     rag_available?: boolean;
+    embedding_mode?: string;
+    embedding_model?: string;
+    rag_semantic?: boolean;
+    rag_mode_label?: string;
+    rag_degraded_reason?: string | null;
+    min_similarity?: number;
   };
 };
 
@@ -703,6 +709,11 @@ export type KnowledgeSearchResponse = {
   query: string;
   position_id: number;
   embedding_model: string;
+  embedding_mode?: string;
+  rag_semantic?: boolean;
+  rag_mode_label?: string;
+  min_similarity?: number;
+  filtered_below_threshold?: number;
   results: KnowledgeChunkResult[];
 };
 

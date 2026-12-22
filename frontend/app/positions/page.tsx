@@ -467,7 +467,9 @@ export default function PositionsPage() {
                     </div>
                     <span className="text-xs text-[#78847c]">
                       pgvector 余弦相似度
-                      {searchResult ? ` · ${searchResult.embedding_model}` : ""}
+                      {searchResult
+                        ? ` · ${searchResult.embedding_model}${searchResult.rag_semantic === false ? " · 降级：哈希检索（非语义）" : ""}`
+                        : ""}
                     </span>
                   </div>
 
@@ -504,9 +506,15 @@ export default function PositionsPage() {
 
                   {searchResult && (
                     <div className="mt-5 space-y-3">
+                      <p className="rounded-lg bg-[#f3eee3] px-3.5 py-2 text-[11px] leading-5 text-[#637068]" data-testid="knowledge-rag-mode">
+                        Embedding 模式：{searchResult.embedding_mode ?? "—"}（{searchResult.embedding_model}） ·
+                        {searchResult.rag_mode_label ?? "—"} · 相似度阈值 {searchResult.min_similarity ?? "—"} · 过滤低于阈值候选{" "}
+                        {searchResult.filtered_below_threshold ?? 0} 个
+                        {searchResult.rag_semantic === false ? "（降级：哈希检索非语义，不视为语义 RAG）" : ""}
+                      </p>
                       {searchResult.results.length === 0 ? (
                         <p className="rounded-xl border border-dashed border-[#173f33]/15 px-5 py-8 text-center text-sm text-[#78847c]">
-                          未检索到相关片段。请确认该岗位知识库已导入，并尝试更换关键词。
+                          未检索到超过相似度阈值的相关片段。请确认该岗位知识库已导入（且嵌入模型与当前 Embedding 模式匹配），并尝试更换关键词。
                         </p>
                       ) : (
                         searchResult.results.map((result) => (

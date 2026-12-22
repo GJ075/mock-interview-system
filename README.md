@@ -622,6 +622,7 @@ mock-interview-system/
 | `EMBEDDING_DIM` | `1024` | 向量维度，需与模型输出一致 |
 | `EMBEDDING_TIMEOUT_SECONDS` | `180` | 单次 Embedding 请求超时 |
 | `KNOWLEDGE_CHUNK_SIZE` / `OVERLAP` / `MIN_SIZE` | `450` / `50` / `310` | 知识切片目标长度、重叠与最小长度（上限 600） |
+| `KNOWLEDGE_MIN_SIMILARITY` | `0.35` | 知识检索与 RAG 引用的最低余弦相似度阈值；低于阈值的结果不返回、不进入评分/追问提示词 |
 | `DEEPSEEK_API_KEY` | 占位符 | DeepSeek API Key；空或占位符时显式启用规则降级 |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容接口地址 |
 | `DEEPSEEK_MODEL` | `deepseek-chat` | 对话模型名 |

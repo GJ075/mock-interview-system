@@ -49,7 +49,7 @@ from app.services.followup import (
     evaluate_coverage,
     fallback_followup_question,
 )
-from app.services.knowledge import search_knowledge
+from app.services.knowledge import rag_mode_info, search_knowledge
 from app.services.llm import LLMError, llm_client
 from app.services.llm_log import log_llm_call
 from app.services.speech_features import build_speech_features, recompute_text_features
@@ -656,28 +656,37 @@ async def _decide_followup(
 
     heuristic = evaluate_coverage(turn.answer_text or "", plan_item["reference_points"])
     retrieved_chunks: list[dict] = []
-    try:
-        search_result = await search_knowledge(
-            db,
-            position_id=session.position_id,
-            query=f"{plan_item['stem']}\n{turn.answer_text or ''}",
-            top_k=3,
-        )
-        retrieved_chunks = search_result["results"]
-    except AppError as exc:
+    mode_info = rag_mode_info()
+    if not mode_info["rag_semantic"]:
         _add_degraded(
             session,
             "rag",
-            exc.code.lower(),
-            "知识库检索不可用，本次追问判定仅使用参考要点。",
+            "hash_embedding_degraded",
+            "当前为降级哈希检索（非语义），已跳过 RAG 引用，仅使用参考要点。",
         )
-    except Exception:
-        _add_degraded(
-            session,
-            "rag",
-            "embedding_unavailable",
-            "知识库检索不可用，本次追问判定仅使用参考要点。",
-        )
+    else:
+        try:
+            search_result = await search_knowledge(
+                db,
+                position_id=session.position_id,
+                query=f"{plan_item['stem']}\n{turn.answer_text or ''}",
+                top_k=3,
+            )
+            retrieved_chunks = search_result["results"]
+        except AppError as exc:
+            _add_degraded(
+                session,
+                "rag",
+                exc.code.lower(),
+                "知识库检索不可用，本次追问判定仅使用参考要点。",
+            )
+        except Exception:
+            _add_degraded(
+                session,
+                "rag",
+                "embedding_unavailable",
+                "知识库检索不可用，本次追问判定仅使用参考要点。",
+            )
 
     if llm_client.is_configured:
         try:

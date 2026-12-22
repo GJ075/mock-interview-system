@@ -81,6 +81,31 @@ async def ingest_document(
     }
 
 
+def rag_mode_info() -> dict:
+    mode = embedding_client.mode
+    model_id = embedding_client.model_id
+    if mode == "hash":
+        return {
+            "embedding_mode": "hash",
+            "embedding_model": model_id,
+            "rag_semantic": False,
+            "rag_mode_label": "降级：哈希检索（非语义，仅开发兜底）",
+        }
+    if mode == "bge_http":
+        return {
+            "embedding_mode": mode,
+            "embedding_model": model_id,
+            "rag_semantic": True,
+            "rag_mode_label": f"语义检索（{model_id}）",
+        }
+    return {
+        "embedding_mode": mode,
+        "embedding_model": model_id,
+        "rag_semantic": True,
+        "rag_mode_label": f"语义检索（{model_id}）",
+    }
+
+
 async def search_knowledge(
     db: AsyncSession,
     *,
@@ -99,7 +124,9 @@ async def search_knowledge(
     except EmbeddingError as exc:
         raise AppError("EMBEDDING_UNAVAILABLE", str(exc), 503) from None
 
+    threshold = settings.knowledge_min_similarity
     distance = KnowledgeChunk.embedding.cosine_distance(vectors[0]).label("distance")
+    fetch_limit = max(top_k * 4, 10)
     rows = (
         await db.execute(
             select(KnowledgeChunk, KnowledgeDoc, distance)
@@ -109,11 +136,11 @@ async def search_knowledge(
                 KnowledgeChunk.embedding_model == embedding_client.model_id,
             )
             .order_by(distance)
-            .limit(top_k)
+            .limit(fetch_limit)
         )
     ).all()
 
-    results = [
+    candidates = [
         {
             "chunk_id": chunk.id,
             "doc_id": doc.id,
@@ -126,9 +153,17 @@ async def search_knowledge(
         }
         for chunk, doc, dist in rows
     ]
+    above = [item for item in candidates if item["similarity"] >= threshold]
+    results = above[:top_k]
+    mode_info = rag_mode_info()
     return {
         "query": query,
         "position_id": position_id,
         "embedding_model": embedding_client.model_id,
+        "embedding_mode": mode_info["embedding_mode"],
+        "rag_semantic": mode_info["rag_semantic"],
+        "rag_mode_label": mode_info["rag_mode_label"],
+        "min_similarity": threshold,
+        "filtered_below_threshold": len(candidates) - len(above),
         "results": results,
     }

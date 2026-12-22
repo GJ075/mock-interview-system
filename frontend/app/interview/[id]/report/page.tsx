@@ -721,6 +721,28 @@ export default function InterviewReportPage() {
                 </>
               )}
             </p>
+            {scoring.embedding_mode && (
+              <div
+                data-testid="rag-mode"
+                className={`mt-3 rounded-lg border px-3 py-2 text-[11px] leading-5 ${
+                  scoring.rag_semantic === false || scoring.rag_available === false
+                    ? "border-[#a24c2f]/25 bg-[#f8ece5] text-[#7d4b3d]"
+                    : "border-[#173f33]/12 bg-[#eaf1ea] text-[#33473d]"
+                }`}
+              >
+                <p>
+                  Embedding 模式：{scoring.embedding_mode}（{scoring.embedding_model ?? "—"}） · RAG 模式：
+                  {scoring.rag_mode_label ?? "—"} · 相似度阈值 {scoring.min_similarity ?? "—"}
+                </p>
+                <p className="mt-0.5 font-medium">
+                  {scoring.rag_semantic === false
+                    ? "降级：哈希检索（非语义）——不视为语义 RAG，未引用检索片段。"
+                    : scoring.rag_available
+                      ? "语义 RAG 可用：评分依据中已引用相似度阈值以上的检索片段编号。"
+                      : "语义 RAG 不可用（已降级）：评分仅依据回答原句与参考要点。"}
+                </p>
+              </div>
+            )}
           </div>
         </section>
       </div>

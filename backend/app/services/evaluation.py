@@ -19,7 +19,7 @@ from app.db.models import (
 )
 from app.schemas.evaluation import EvaluationOut, ReportOut, TurnEvaluationOut
 from app.schemas.interview import DegradedEventOut
-from app.services.knowledge import search_knowledge
+from app.services.knowledge import rag_mode_info, search_knowledge
 from app.services.llm import llm_client
 from app.services.llm_log import log_llm_call
 from app.services.scoring_engine import (
@@ -135,6 +135,9 @@ async def _retrieve_chunks(
     )[:1200]
     if not query.strip():
         return [], None
+    mode_info = rag_mode_info()
+    if not mode_info["rag_semantic"]:
+        return [], "hash_embedding_degraded"
     try:
         result = await search_knowledge(
             db, position_id=session.position_id, query=query, top_k=3
@@ -306,6 +309,9 @@ async def evaluate_session(
     turn_miss_points: dict[str, list[str]] = defaultdict(list)
     llm_fallback_used = False
     rag_available = True
+    mode_info = rag_mode_info()
+    rag_semantic = bool(mode_info["rag_semantic"])
+    rag_degraded_reason: str | None = None if rag_semantic else "hash_embedding_degraded"
 
     for turn in scored_turns:
         plan_item = _plan_item(session, turn)
@@ -318,12 +324,24 @@ async def evaluate_session(
         chunks, rag_error = await _retrieve_chunks(db, session, plan_item, turn)
         if rag_error:
             rag_available = False
-            _add_degraded(
-                session,
-                "scoring_rag",
-                rag_error,
-                "评分时知识库检索不可用，本次内容评分仅依据回答原句与参考要点。",
-            )
+            rag_degraded_reason = rag_error
+            if rag_error == "hash_embedding_degraded":
+                _add_degraded(
+                    session,
+                    "scoring_rag",
+                    rag_error,
+                    "当前为降级哈希检索（非语义），本次内容评分跳过 RAG 引用，仅依据回答原句与参考要点。",
+                )
+            else:
+                _add_degraded(
+                    session,
+                    "scoring_rag",
+                    rag_error,
+                    "评分时知识库检索不可用，本次内容评分仅依据回答原句与参考要点。",
+                )
+        elif not rag_semantic:
+            rag_available = False
+            rag_degraded_reason = "hash_embedding_degraded"
         chunk_ids = [int(chunk["chunk_id"]) for chunk in chunks]
 
         results: dict[str, DimensionScoreResult] = {}
@@ -488,6 +506,12 @@ async def evaluate_session(
                 CONTENT_PROMPT_VERSION if not llm_fallback_used else RULE_CONTENT_PROMPT_VERSION
             ),
             "rag_available": rag_available,
+            "embedding_mode": mode_info["embedding_mode"],
+            "embedding_model": mode_info["embedding_model"],
+            "rag_semantic": rag_semantic,
+            "rag_mode_label": mode_info["rag_mode_label"],
+            "rag_degraded_reason": rag_degraded_reason,
+            "min_similarity": settings.knowledge_min_similarity,
         },
     }
 
