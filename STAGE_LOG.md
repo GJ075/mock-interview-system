@@ -33,3 +33,19 @@
 - Git：commit `d9a71bc1e959c14c5a10f8ad7f3774ad53a7890d`，分支 main，提交信息 `stage2: 岗位题库与知识库 两岗位配置、CRUD导入与BGE-M3检索`
 - 未完成/风险：本机验收接入本地 BGE-M3 HTTP 服务（模型 `BAAI/bge-m3`，1024 维）并将真实向量写入数据库；仓库 `.env.example` 默认 `EMBEDDING_MODE=hash` 仅为无模型开发降级（模型名 `dev-hash-1024`）。Embedding 服务停止或切换 provider 时检索会返回 `EMBEDDING_UNAVAILABLE`（完整降级链路按计划在阶段 7 实现），切换后需重新运行 `seed_catalog`。无其他风险。
 - 砍功能记录：无
+
+## 阶段3 模拟面试（文字版） — 2026-12-22
+- 内容：`0003_interview` 迁移（interview_sessions、interview_turns、audit_logs）；按技能树权重与四类题配比组卷、难度档位 ±1 抽样；文字作答、单题/整场计时与超时标记；DeepSeek OpenAI 兼容客户端与规则降级追问决策（覆盖率 < 60% 或可深挖关键词，单题最多 2 次，结合 BGE-M3 RAG 片段）；决策与原因入 audit_logs；断点续面、`/me/sessions` 真实列表、结束与文字回放；前端 `/interview` 配置页、`/interview/{id}` 答题/计时/恢复页、`/interview/{id}/replay` 回放页
+- 验收：
+  - 组卷：6 题场次（session 1）`question_plan` 含 6 个不重复题目，类别 `tech=2, project=2, scenario=1, behavior=1`，难度分布为 2/3/3/4/4/4（适中档位目标 3，均落在 ±1 内）。
+  - 完整流程：6 道主题全部作答完成，共 18 轮问答（每题 1 次主题 + 2 次追问），`followup` 决策 12 次，单题追问均未超过 2 次；最终状态 `completed`、`finished_at` 非空、`completed_main_questions=6`。决策来源 `fallback_rule/rule`，每次追问决策均带 3 条 `retrieved_chunk_ids`（BGE-M3 检索）。
+  - 追问规则：`GET /sessions/1` 待答题与创建时一致，模拟刷新恢复同一题；待答状态下调用 `/next` 返回 409 `ANSWER_REQUIRED`；覆盖启发式本地验证：完整要点回答覆盖率 100%、2/5 要点回答 40%、短回答 0%。
+  - 回放与列表：`GET /sessions/1/replay` 返回 18 轮问答、12 次追问、全部回答文本、用时与决策原因；`GET /me/sessions` 返回真实记录（完成后状态 `completed`、`total_turns=18`）。
+  - 权限隔离：教师访问学生 `/sessions/1` 与 `/replay` 均 403 `AUDIO_ACCESS_FORBIDDEN`；管理员访问学生场次 403；其他学生访问 403；未登录 401。语音模式创建返回 400 `VOICE_NOT_AVAILABLE`。
+  - 超时：将测试场次 `started_at` 回拨 10 分钟后，`GET /sessions/{id}` 返回 `session_timed_out=true, remaining_seconds=0`；提交回答返回 `is_timeout=true, session_timed_out=true`；随后 `/next` 决策 `finish`（整场面试时长已到）并置为 `completed`。
+  - 审计：`audit_logs` 记录 `session_create`、`answer_submit`、`followup_decision`、`session_finish`；session 1 的 18 次决策均记录动作、原因、覆盖率、命中/缺失要点、来源与检索片段 ID。
+  - 浏览器：`/interview` 创建成功；答题页显示单题/整场倒计时、降级提示与进度；提交回答后进入“追问 1/2”；刷新页面后恢复同一追问题目、剩余时间 03:48、进度 1/6；结束后完成页跳转回放页，回放展示问答与决策依据，控制台无错误。
+  - 服务与迁移：`alembic check` 输出 `No new upgrade operations detected`；`/health` 返回 `version=0.4.0`；`db/api/web` 均 healthy，前端首页与 `/interview` 返回 200。
+- Git：commit `f2deb977568dfc0d48f17b9a61a55ee0a1bae937`，分支 main，提交信息 `stage3: 模拟面试 组卷追问、断点续面与文字回放`
+- 未完成/风险：验收环境未提供真实 DeepSeek API Key，流程以显式降级模式（模板话术 + 规则追问，会话 `degraded_events` 与前端提示）验证；DeepSeek 调用代码已按 OpenAI 兼容协议实现，但实时 LLM 调用路径未在本环境实测。语音录音/ASR 与评分/报告按计划分别在阶段 4、5 接入。无其他风险。
+- 砍功能记录：无
