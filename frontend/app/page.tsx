@@ -1,3 +1,7 @@
+import Link from "next/link";
+
+import { SiteHeader } from "@/components/SiteHeader";
+
 type HealthPayload = {
   status: string;
   service: string;
@@ -95,9 +99,9 @@ export default async function HomePage() {
     {
       label: "DATA",
       title: "PostgreSQL 16",
-      detail: "pgvector 向量扩展 · 容器已配置",
-      state: "待接入",
-      live: false,
+      detail: "用户表已迁移 · 演示账号已写入",
+      state: "已接入",
+      live: true,
     },
     {
       label: "WEB",
@@ -115,62 +119,49 @@ export default async function HomePage() {
       <div className="pointer-events-none absolute -left-24 top-[420px] h-72 w-72 rounded-full bg-[#f0d9cc] blur-3xl" />
 
       <div className="relative">
-        <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6 lg:px-10">
-          <div className="flex items-center gap-3">
-            <div className="grid h-11 w-11 place-items-center rounded-sm bg-[#173f33] font-display text-xl text-[#f5f1e8] shadow-paper">
-              面
-            </div>
-            <div>
-              <p className="text-[11px] font-semibold tracking-[0.22em] text-[#173f33]">
-                MOCK INTERVIEW LAB
-              </p>
-              <p className="mt-0.5 text-xs text-[#5d6b63]">
-                大学生模拟面试智能评估与闭环反馈系统
-              </p>
-            </div>
-          </div>
-
-          <div className="hidden items-center gap-2 rounded-full border border-[#173f33]/15 bg-[#fbf9f4]/80 px-4 py-2 text-xs font-medium text-[#33473d] backdrop-blur sm:flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#2d6a55]" />
-            阶段 0 · 脚手架
-          </div>
-        </header>
+        <SiteHeader />
 
         <main className="mx-auto max-w-6xl px-6 pb-16 lg:px-10">
           <section className="grid items-end gap-12 py-12 lg:grid-cols-[1.3fr_0.7fr] lg:py-20">
             <div>
               <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
                 <span className="h-px w-9 bg-[#a24c2f]" />
-                2026 届毕业设计 · 系统底座
+                2026 届毕业设计 · 阶段 1
               </div>
 
               <h1 className="mt-6 font-display text-5xl leading-[1.14] tracking-tight text-[#17231e] sm:text-6xl lg:text-7xl">
-                系统脚手架
+                账号与权限
                 <br />
                 <span className="text-[#2d6a55]">已就绪。</span>
               </h1>
 
               <p className="mt-7 max-w-xl text-[15px] leading-8 text-[#526158]">
-                面向 Java 后端与 Web 前端岗位的模拟面试系统，将覆盖多轮追问、内容与表达双维评估、
-                短板诊断和复测闭环。当前阶段只交付可复现的运行底座，业务模块将在后续阶段逐项验收。
+                系统现已支持学号或邮箱注册、JWT 登录、学生/教师/管理员三角色权限隔离与个人中心。
+                模拟面试、智能评估与闭环反馈模块将在后续阶段逐项接入。
               </p>
 
               <div className="mt-9 flex flex-wrap items-center gap-3">
-                <a
+                <Link
                   className="inline-flex items-center gap-2 rounded-sm bg-[#173f33] px-5 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
+                  href="/login"
+                >
+                  登录 / 进入个人中心
+                  <span aria-hidden="true">→</span>
+                </Link>
+                <Link
+                  className="inline-flex items-center gap-2 rounded-sm border border-[#173f33]/20 bg-[#fbf9f4]/70 px-5 py-3 text-sm font-medium text-[#223c31] transition hover:border-[#173f33]/40 hover:bg-[#fbf9f4]"
+                  href="/register"
+                >
+                  注册学生账号
+                </Link>
+                <a
+                  className="inline-flex items-center gap-2 px-2 py-3 text-sm font-medium text-[#526158] transition hover:text-[#173f33]"
                   href={apiDocsUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
-                  查看 API 文档
+                  API 文档
                   <span aria-hidden="true">↗</span>
-                </a>
-                <a
-                  className="inline-flex items-center gap-2 rounded-sm border border-[#173f33]/20 bg-[#fbf9f4]/70 px-5 py-3 text-sm font-medium text-[#223c31] transition hover:border-[#173f33]/40 hover:bg-[#fbf9f4]"
-                  href="#roadmap"
-                >
-                  查看模块路线
-                  <span aria-hidden="true">↓</span>
                 </a>
               </div>
             </div>
@@ -209,7 +200,7 @@ export default async function HomePage() {
                 <div className="flex items-baseline justify-between gap-4">
                   <dt className="text-sm text-[#5d6b63]">API 版本</dt>
                   <dd className="font-mono text-sm text-[#223c31]">
-                    {health.payload?.version ?? "0.1.0"}
+                    {health.payload?.version ?? "0.2.0"}
                   </dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-4">
@@ -222,10 +213,10 @@ export default async function HomePage() {
 
               <div className="mt-6 border-t border-[#173f33]/10 pt-5">
                 <p className="text-[11px] font-semibold tracking-[0.18em] text-[#7b877f]">
-                  阶段 0 交付
+                  阶段 1 交付
                 </p>
                 <ul className="mt-3 space-y-2.5 text-sm text-[#3d5147]">
-                  {["仓库结构与版本忽略规则", "后端 FastAPI 健康检查", "前端 Next.js 空壳页面", "Docker Compose 三服务编排", "环境变量模板与启动文档"].map(
+                  {["学号/邮箱注册与 bcrypt 密码哈希", "JWT 登录会话（24 小时）", "学生/教师/管理员三角色 RBAC", "个人中心资料与求职意向", "个人面试记录入口与教师脱敏汇总"].map(
                     (item) => (
                       <li key={item} className="flex items-center gap-2.5">
                         <span className="grid h-4 w-4 place-items-center rounded-full bg-[#dce8de] text-[9px] font-bold text-[#23604d]">
@@ -254,7 +245,7 @@ export default async function HomePage() {
                 </h2>
               </div>
               <p className="hidden text-xs text-[#78847c] sm:block">
-                状态由服务端实时读取，不使用静态假数据
+                后端状态由服务端实时读取，不使用静态假数据
               </p>
             </div>
 
@@ -308,7 +299,7 @@ export default async function HomePage() {
                 六模块实施路线
               </h2>
               <p className="mt-3 text-sm leading-7 text-[#637068]">
-                以下模块目前均未实现，仅作为后续阶段范围说明；每阶段验收通过后再进入下一阶段。
+                用户与账号模块已在阶段 1 交付；其余模块仅作为后续阶段范围说明，每阶段验收通过后再进入下一阶段。
               </p>
             </div>
 
@@ -317,13 +308,25 @@ export default async function HomePage() {
                 <article key={module.index} className="bg-[#f7f3ea] p-6">
                   <div className="flex items-center justify-between">
                     <span className="font-display text-3xl text-[#b7b0a0]">{module.index}</span>
-                    <span className="rounded-full border border-[#173f33]/12 px-2.5 py-1 text-[10px] font-medium text-[#7a857e]">
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-[10px] font-medium ${
+                        module.index === "01"
+                          ? "bg-[#dce8de] text-[#23604d]"
+                          : "border border-[#173f33]/12 text-[#7a857e]"
+                      }`}
+                    >
                       {module.stage}
                     </span>
                   </div>
                   <h3 className="mt-6 text-base font-semibold text-[#1f352b]">{module.title}</h3>
                   <p className="mt-2 text-xs leading-6 text-[#637068]">{module.description}</p>
-                  <p className="mt-5 text-[11px] text-[#989184]">待后续阶段实现</p>
+                  <p
+                    className={`mt-5 text-[11px] ${
+                      module.index === "01" ? "font-medium text-[#23604d]" : "text-[#989184]"
+                    }`}
+                  >
+                    {module.index === "01" ? "已交付并通过阶段验收" : "待后续阶段实现"}
+                  </p>
                 </article>
               ))}
             </div>
@@ -332,7 +335,7 @@ export default async function HomePage() {
 
         <footer className="border-t border-[#173f33]/10 bg-[#ede8dc]/60">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-6 py-6 text-xs text-[#78847c] sm:flex-row sm:items-center sm:justify-between lg:px-10">
-            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 0 脚手架</p>
+            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 1 账号与 RBAC</p>
             <p className="font-mono">Next.js 15 · FastAPI · PostgreSQL 16 / pgvector</p>
           </div>
         </footer>
