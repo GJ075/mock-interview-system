@@ -2,7 +2,7 @@
 
 面向 Java 后端与 Web 前端两个岗位，提供“模拟面试 — 智能评估 — 闭环反馈”的岗位配置驱动 Web 系统。
 
-> 当前进度：**阶段 5 评分引擎与报告**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试、逐题逐维评分引擎（内容 4 维 + 表达 3 维）、能力雷达图、同岗位均值与 Markdown/PDF 报告导出；闭环反馈与管理后台将在阶段 6–8 依次实施。
+> 当前进度：**阶段 6 闭环反馈**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试、逐题逐维评分引擎与报告导出、闭环反馈（短板诊断、资源推荐、一周练习计划、成长曲线、平行复测与复测对比）；系统管理与降级安全将在阶段 7–8 依次实施。
 
 ## 技术栈
 
@@ -46,6 +46,7 @@ docker compose exec api python -m app.scripts.seed_catalog
 | 前端首页 | http://localhost:3000 | HTTP 200 |
 | 岗位库页面 | http://localhost:3000/positions | 登录后查看岗位、技能树、能力模型与知识检索 |
 | 登录页 / 个人中心 | http://localhost:3000/login、/me | 三账号统一入口 |
+| 闭环反馈页面 | http://localhost:3000/feedback、/feedback/retest | 登录后查看短板诊断、资源推荐、一周计划、成长曲线与复测对比 |
 | 后端健康检查 | http://localhost:8100/health | HTTP 200，返回 `{"status":"ok",...}` |
 | API 文档 | http://localhost:8100/docs | Swagger UI |
 | PostgreSQL | localhost:5433 | 容器健康（`pgvector/pgvector:pg16`） |
@@ -126,7 +127,7 @@ docker compose down
 
 本阶段**不包含**：表达 3 维评分映射、内容评分与报告、闭环反馈、音频删除接口与管理后台页面。上述评分与报告已在阶段 5 交付，闭环反馈与删除/管理按计划在阶段 6–7 完成。
 
-## 当前阶段（阶段 5）交付范围
+## 已完成模块（阶段 5）交付范围
 
 - 数据库迁移 `0005_evaluation`：新增 `evaluations`（逐题逐维得分、评分依据 `evidence`、检索片段 ID、模型/提示词版本/温度，`(turn_id, dimension)` 唯一）与 `reports`（总分、等级、维度分数 JSON、亮点/不足/建议、同岗位均值快照，`session_id` 唯一）
 - 评分维度与权重完全沿用设计书口径，命名不变：
@@ -153,6 +154,35 @@ docker compose down
 
 本阶段**不包含**：闭环反馈（短板诊断、资源推荐、周计划、成长曲线、复测）与管理后台页面，将在阶段 6–7 实现。
 
+## 当前阶段（阶段 6）交付范围
+
+- 数据库迁移 `0006_feedback`：新增 `diagnoses`（用户/岗位、`weak_skill_nodes`、`weak_dimensions`、`based_on_sessions`、`generated_at`）、`practice_plans`（用户/岗位/`week_start`，每周每岗位唯一）与 `plan_tasks`（节点、标题、资源、`due_date`、`done_at`）
+- 短板诊断 `GET /api/v1/feedback/diagnosis?position_id=`：
+  - 聚合本人该岗位**最近 2 场已评估**面试报告（不足 2 场返回 409 `INSUFFICIENT_EVALUATED_SESSIONS` 并提示先完成面试；文字场次无语音数据，表达 3 维只统计含语音数据的场次）
+  - 技能节点失分率：按作答轮次关联 `questions.skill_node_id`，每轮内容得分 = 内容 4 维按岗位权重归一，节点均分为该节点所有已评轮次均值，失分率 = `100 − 均分`；取失分率前 3 节点（并列时按均分、节点 ID 排序），记录 `turn_count`、`question_count` 与依据场次
+  - 维度均分：依据场次报告各维度均分；低于本人全部维度总均值的维度列为短板维度并给出 `gap`、同岗位均值参考；完整维度均分随诊断返回
+  - 诊断结果写入 `diagnoses` 并写 `audit_logs`（`feedback_diagnosis_generate`）；数据未变化时重复请求返回同一诊断记录
+- 资源推荐 `GET /api/v1/feedback/recommendations?position_id=`：
+  - 按每个短板节点从 `resources` 资源池匹配资源（类型、标题、内容、URL）
+  - 推荐理由由资源 `reason_template` 填充真实聚合数字生成：`你在「X」节点最近 2 场面试中的失分率为 Y%，建议通过本资源针对性补强。`；不编造数字或理由
+- 练习计划 `GET/POST /api/v1/feedback/plan`、`PATCH /api/v1/feedback/plan/tasks/{id}`：
+  - POST 按当前周（周一为 `week_start`）生成 7–14 项任务，覆盖周一至周日且每天 1–2 项；每项绑定短板节点与资源，模板包括学习资源、口头复述与模拟作答复盘；同一周同一岗位重复 POST 幂等返回已有计划
+  - 任务可勾选完成/取消（`{done: true|false}` 更新 `done_at`），返回总进度、已完成数、逾期项数与每项 `is_overdue/overdue_days`（`due_date < 今天` 且未完成即逾期）
+  - 仅计划所有者可修改任务；教师/管理员/其他学生 403；不存在任务 404 `TASK_NOT_FOUND`；写审计 `feedback_plan_create`、`feedback_task_update`
+- 成长曲线 `GET /api/v1/feedback/growth?position_id=`：
+  - 返回本人该岗位全部已评估场次（按评估时间升序）的总分、等级、内容/表达维度、是否复测及原前测场次
+  - `radar` 固定给出 7 维标签，并输出首场与最近场的维度值（缺失语音数据的表达维度为 `null`）、`active_dimensions`（首场与最近场均存在的维度）与 `expression_available_both`，不补零、不编造；页面绘制总分折线与首场/最近雷达叠加（语音 7 维，文字场次如实标注仅 4 维）
+- 复测与对比 `POST /api/v1/feedback/retest`、`GET /api/v1/feedback/retest/compare?pre=&post=`：
+  - 前测必须属于本人且已生成报告（否则 409 `PRE_NOT_EVALUATED`）；复测场沿用前测岗位、难度档、题量、时长、面试官风格与作答模式，写入 `is_retest_of=前测场次`
+  - 平行组卷优先匹配同技能节点同难度不同题，无同节点第二题时依次回退为同节点（难度相近）、同类别同难度、同类别（难度相近）、岗位内其他题目；每题匹配方式记录在 `question_plan`、审计（`feedback_retest_create`）与对比页中
+  - 对比要求后测确实由该前测创建（否则 400 `NOT_A_RETEST_PAIR`）且两场均已完成评估（否则 409 `RETEST_NOT_EVALUATED`）；输出总分、内容分、表达分与 7 维各自 `pre_score/post_score/delta/improved`；文本场次表达 3 维为 `null` 并注明「无语音数据」；附练习效应与测量误差说明
+- 前端：
+  - `/feedback` 闭环反馈页：岗位切换、短板诊断（依据场次、TOP 技能节点失分率、短板维度、维度均分与同岗位均值）、资源推荐（真实推荐理由）、一周练习计划（7 天分组、勾选完成、逾期提示、进度）、成长曲线（总分折线 + 首场/最近雷达叠加）、复测入口与本岗位复测记录；不足 2 场时展示提示并禁用计划生成
+  - `/feedback/retest` 复测对比页：总分/内容/表达提升幅度、7 维提升幅度表（缺失表达维标注无语音数据）、平行题目匹配对照、结果解读说明
+  - `/interview/{id}/report` 增加「基于本场开始复测」与「查看闭环反馈」；导航栏新增「闭环反馈」；首页、个人中心、面试配置与回放页阶段文案更新为阶段 6
+
+本阶段**不包含**：系统管理（统计、模型配置、审计日志查询、备份脚本、数据删除）与降级全链路演示，将在阶段 7 实现。
+
 ## 核心接口
 
 ### 模拟面试与语音（阶段 3–4，登录后访问且仅本人）
@@ -176,6 +206,19 @@ docker compose down
 | POST | `/api/v1/sessions/{id}/evaluate` | 触发逐题逐维评分并生成报告（仅 `completed` 状态；幂等；未完成 409 `SESSION_NOT_COMPLETED`；无有效回答 400 `NO_ANSWERS`；教师/非本人 403） |
 | GET | `/api/v1/sessions/{id}/report` | 获取评估报告：总分/等级、7 维或 4 维分数、权重、同岗位均值快照、逐轮逐维评分与依据、降级事件；未生成 404 `REPORT_NOT_FOUND` |
 | GET | `/api/v1/sessions/{id}/report/export` | 导出报告：`format=markdown`（默认）或 `format=pdf`，返回附件 `report-{id}.md/.pdf`；其它格式 400 `UNSUPPORTED_EXPORT_FORMAT` |
+
+### 闭环反馈（阶段 6，登录后访问且仅本人学生账号）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/feedback/diagnosis` | 短板诊断（可选 `position_id`；需该岗位最近 2 场已评估，否则 409 `INSUFFICIENT_EVALUATED_SESSIONS`） |
+| GET | `/api/v1/feedback/recommendations` | 按短板节点返回资源推荐与真实失分率推荐理由 |
+| GET | `/api/v1/feedback/plan` | 获取最新一周练习计划（未生成 404 `PLAN_NOT_FOUND`） |
+| POST | `/api/v1/feedback/plan` | 生成当前周练习计划，body 可选 `{position_id}`；同周同岗位幂等 |
+| PATCH | `/api/v1/feedback/plan/tasks/{id}` | 勾选/取消任务完成，body `{done: true|false}`；仅计划所有者可操作 |
+| GET | `/api/v1/feedback/growth` | 成长曲线：历次总分序列与首场/最近场雷达数据（7 维标签，缺失为 null） |
+| POST | `/api/v1/feedback/retest` | 以前测场次创建平行复测场，body `{pre_session_id}`；返回新场次与每题平行匹配结果 |
+| GET | `/api/v1/feedback/retest/compare` | 复测对比，query `pre`、`post`；返回总分与各维提升幅度、平行题目与解读说明 |
 
 ### 岗位与知识库（阶段 2，登录后访问）
 
@@ -280,6 +323,36 @@ docker compose exec db psql -U postgres -d mock_interview -c "SELECT session_id,
 docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, count(*) FROM audit_logs WHERE action='session_evaluate' GROUP BY action;"
 ```
 
+闭环反馈示例（需该学生同一岗位至少有 2 场已评估面试；`PRE_SESSION_ID` 替换为已评估场次）：
+
+```bash
+curl -sS "http://localhost:8100/api/v1/feedback/diagnosis?position_id=1" \
+  -H "Authorization: Bearer $TOKEN"
+curl -sS "http://localhost:8100/api/v1/feedback/recommendations?position_id=1" \
+  -H "Authorization: Bearer $TOKEN"
+curl -sS -X POST "http://localhost:8100/api/v1/feedback/plan" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"position_id":1}'
+curl -sS "http://localhost:8100/api/v1/feedback/growth?position_id=1" \
+  -H "Authorization: Bearer $TOKEN"
+curl -sS -X POST "http://localhost:8100/api/v1/feedback/retest" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"pre_session_id":1}'
+curl -sS "http://localhost:8100/api/v1/feedback/retest/compare?pre=1&post=2" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+验证 SQL（诊断、计划、复测与审计示例）：
+
+```bash
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT id, user_id, position_id, based_on_sessions, jsonb_array_length(weak_skill_nodes) AS weak_nodes, jsonb_array_length(weak_dimensions) AS weak_dims FROM diagnoses ORDER BY id;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT p.id, p.user_id, p.position_id, p.week_start, count(t.id) AS tasks, count(t.id) FILTER (WHERE t.done_at IS NOT NULL) AS done FROM practice_plans p LEFT JOIN plan_tasks t ON t.plan_id = p.id GROUP BY p.id ORDER BY p.id;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT id, user_id, position_id, mode, difficulty, question_count, is_retest_of, status FROM interview_sessions WHERE is_retest_of IS NOT NULL ORDER BY id;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, count(*) FROM audit_logs WHERE action LIKE 'feedback_%' GROUP BY action ORDER BY action;"
+```
+
 ## LLM 与降级模式
 
 - 配置 `DEEPSEEK_API_KEY`（真实 Key 只放本地 `.env`）后，开场/过渡语与追问决策调用 DeepSeek OpenAI 兼容接口，要求返回严格 JSON；
@@ -313,7 +386,8 @@ mock-interview-system/
 │   │       ├── 0002_catalog_knowledge.py
 │   │       ├── 0003_interview.py     # 会话、问答流水、审计日志
 │   │       ├── 0004_voice.py         # 语音转写状态与音频 MIME 类型
-│   │       └── 0005_evaluation.py    # 逐维评估记录与报告
+│   │       ├── 0005_evaluation.py    # 逐维评估记录与报告
+│   │       └── 0006_feedback.py      # 短板诊断、练习计划与任务
 │   ├── app/
 │   │   ├── main.py
 │   │   ├── api/
@@ -322,6 +396,7 @@ mock-interview-system/
 │   │   │   ├── auth.py
 │   │   │   ├── deps.py
 │   │   │   ├── evaluation.py         # 触发评估、报告查询、Markdown/PDF 导出
+│   │   │   ├── feedback.py           # 诊断、推荐、计划、成长曲线、复测与对比
 │   │   │   ├── health.py
 │   │   │   ├── knowledge.py          # 知识检索
 │   │   │   ├── me.py
@@ -340,6 +415,7 @@ mock-interview-system/
 │   │   │   ├── catalog.py
 │   │   │   ├── common.py
 │   │   │   ├── evaluation.py         # 逐题评分与报告响应模型
+│   │   │   ├── feedback.py           # 诊断/推荐/计划/成长/复测对比响应模型
 │   │   │   └── interview.py          # 会话/作答/决策/回放模型
 │   │   ├── seed_data/
 │   │   │   ├── java_catalog.py / java_questions.py / java_knowledge.py
@@ -359,7 +435,8 @@ mock-interview-system/
 │   │   │   ├── speech_features.py    # 语速/停顿/静默率/填充词特征
 │   │   │   ├── scoring_engine.py     # 内容 4 维 LLM/规则评分与表达 3 维映射
 │   │   │   ├── evaluation.py         # 逐题评估编排、权重归一、同岗位均值与反馈
-│   │   │   └── report_export.py      # Markdown 与 reportlab PDF 报告导出
+│   │   │   ├── report_export.py      # Markdown 与 reportlab PDF 报告导出
+│   │   │   └── feedback.py           # 短板诊断、资源推荐、周计划、成长曲线与复测
 │   │   └── scripts/
 │   │       ├── seed_users.py
 │   │       └── seed_catalog.py
@@ -381,7 +458,10 @@ mock-interview-system/
 │   │   │   └── [id]/
 │   │   │       ├── page.tsx          # 答题、计时、追问、断点续面、生成评估
 │   │   │       ├── replay/page.tsx   # 问答回放与语音特征
-│   │   │       └── report/page.tsx   # 评估报告、雷达图、同岗位均值与导出
+│   │   │       └── report/page.tsx   # 评估报告、雷达图、同岗位均值、导出与复测入口
+│   │   ├── feedback/
+│   │   │   ├── page.tsx              # 闭环反馈：诊断/推荐/计划/成长曲线/复测
+│   │   │   └── retest/page.tsx       # 复测对比页
 │   │   ├── page.tsx
 │   │   ├── layout.tsx
 │   │   ├── globals.css
@@ -486,5 +566,6 @@ npm run dev
 - 录音前必须明确授权（`consent_audio=true` 才处理）；音频使用 Fernet（AES）加密存放于私有卷，不在静态目录暴露；回放只允许本人鉴权访问，教师与其他账号返回 403
 - ASR 关闭或异常时不保存音频，自动切换文字作答并在会话/前端明确提示
 - 评估报告、逐题评分与导出接口仅创建本场面试的学生本人可访问；教师访问返回 403，管理员/其他学生因非本人返回 403，未登录返回 401
+- 闭环反馈所有接口仅学生本人可用：教师与管理员 403；诊断、计划仅聚合本人数据；任务修改与前测/后测对比校验归属；他人任务/场次 403；不返回其他学生明细
 - 文字作答场次的表达 3 维明确标注「无语音数据」，不以默认分或编造分填充；规则降级评分在会话、报告与导出中明确标注模型名、提示词版本与温度
 - 演示账号密码仅用于本地验收，部署前必须关闭种子并修改

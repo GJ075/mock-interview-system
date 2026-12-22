@@ -324,6 +324,220 @@ export type ReportResponse = {
   degraded_events: DegradedEvent[];
 };
 
+export type SkillNodeWeakness = {
+  skill_node_id: number;
+  skill_node_name: string;
+  parent_id: number | null;
+  parent_name: string | null;
+  avg_score: number;
+  loss_rate: number;
+  turn_count: number;
+  question_count: number;
+  sessions: number[];
+};
+
+export type DimensionWeakness = {
+  dimension: string;
+  group: string;
+  avg_score: number;
+  overall_mean: number;
+  gap: number;
+  below_mean: boolean;
+  peer_avg: number | null;
+  sessions: number[];
+};
+
+export type DimensionAverage = {
+  dimension: string;
+  group: string;
+  avg_score: number;
+  peer_avg: number | null;
+  overall_mean: number;
+  gap: number;
+  below_mean: boolean;
+};
+
+export type DiagnosisResponse = {
+  id: number;
+  position_id: number;
+  position_name: string;
+  position_code: string;
+  based_on_sessions: number[];
+  weak_skill_nodes: SkillNodeWeakness[];
+  weak_dimensions: DimensionWeakness[];
+  dimension_averages: DimensionAverage[];
+  generated_at: string;
+  note: string;
+};
+
+export type ResourceRecommendation = {
+  resource_id: number;
+  title: string;
+  type: string;
+  url: string | null;
+  content: string | null;
+  reason: string;
+};
+
+export type SkillNodeRecommendation = {
+  skill_node_id: number;
+  skill_node_name: string;
+  avg_score: number;
+  loss_rate: number;
+  turn_count: number;
+  sessions: number[];
+  resources: ResourceRecommendation[];
+};
+
+export type RecommendationsResponse = {
+  position_id: number;
+  position_name: string;
+  position_code: string;
+  based_on_sessions: number[];
+  generated_at: string;
+  weak_skill_nodes: SkillNodeWeakness[];
+  weak_dimensions: DimensionWeakness[];
+  recommendations: SkillNodeRecommendation[];
+  note: string;
+};
+
+export type PlanTask = {
+  id: number;
+  plan_id: number;
+  skill_node_id: number;
+  skill_node_name: string;
+  title: string;
+  resource_id: number | null;
+  resource_title: string | null;
+  resource_type: string | null;
+  due_date: string;
+  done_at: string | null;
+  done: boolean;
+  is_overdue: boolean;
+  overdue_days: number;
+};
+
+export type PlanSummary = {
+  total: number;
+  done_count: number;
+  remaining_count: number;
+  overdue_count: number;
+  progress_percent: number;
+};
+
+export type PlanResponse = {
+  id: number;
+  user_id: number;
+  position_id: number;
+  position_name: string;
+  position_code: string;
+  week_start: string;
+  week_end: string;
+  created_at: string;
+  updated_at: string;
+  tasks: PlanTask[];
+  summary: PlanSummary;
+};
+
+export type GrowthSession = {
+  session_id: number;
+  mode: string;
+  difficulty: string;
+  total_score: number;
+  grade: string;
+  evaluated_at: string;
+  is_retest_of: number | null;
+  content: Record<string, number>;
+  expression: Record<string, number>;
+  content_score: number | null;
+  expression_score: number | null;
+};
+
+export type RadarSnapshot = {
+  session_id: number;
+  label: string;
+  total_score: number;
+  values: Record<string, number | null>;
+};
+
+export type GrowthRadar = {
+  labels: string[];
+  active_dimensions: string[];
+  first: RadarSnapshot | null;
+  latest: RadarSnapshot | null;
+  expression_available_both: boolean;
+};
+
+export type GrowthResponse = {
+  position_id: number;
+  position_name: string;
+  position_code: string;
+  series: GrowthSession[];
+  radar: GrowthRadar;
+  note: string;
+};
+
+export type ParallelQuestion = {
+  pre_question_id: number;
+  pre_stem: string;
+  pre_skill_node_id: number | null;
+  pre_skill_node_name: string | null;
+  pre_category: string | null;
+  pre_difficulty: number | null;
+  post_question_id: number;
+  post_stem: string;
+  post_skill_node_id: number | null;
+  post_skill_node_name: string | null;
+  post_category: string | null;
+  post_difficulty: number | null;
+  match: string;
+  match_label: string;
+};
+
+export type RetestCreateResponse = {
+  pre_session_id: number;
+  session: SessionDetail;
+  parallel_questions: ParallelQuestion[];
+};
+
+export type ScoreComparison = {
+  pre_score: number | null;
+  post_score: number | null;
+  delta: number | null;
+  improved: boolean | null;
+};
+
+export type DimensionDelta = {
+  dimension: string;
+  group: string;
+  pre_score: number | null;
+  post_score: number | null;
+  delta: number | null;
+  improved: boolean | null;
+};
+
+export type RetestCompareResponse = {
+  pre_session_id: number;
+  post_session_id: number;
+  position_id: number;
+  position_name: string;
+  mode: string;
+  difficulty: string;
+  question_count: number;
+  pre_total_score: number;
+  post_total_score: number;
+  pre_grade: string;
+  post_grade: string;
+  pre_evaluated_at: string | null;
+  post_evaluated_at: string | null;
+  total: ScoreComparison;
+  content: ScoreComparison;
+  expression: ScoreComparison;
+  dimensions: DimensionDelta[];
+  parallel_questions: ParallelQuestion[];
+  notes: string[];
+};
+
 export type TeacherClassSummary = {
   class_name: string;
   student_count: number;
@@ -635,5 +849,59 @@ export const api = {
     const filename =
       match?.[1] ?? `report-${sessionId}.${format === "pdf" ? "pdf" : "md"}`;
     return { blob: await response.blob(), filename };
+  },
+  feedbackDiagnosis(token: string, positionId?: number | null) {
+    const query = positionId ? `?position_id=${positionId}` : "";
+    return request<DiagnosisResponse>(`/api/v1/feedback/diagnosis${query}`, {}, token);
+  },
+  feedbackRecommendations(token: string, positionId?: number | null) {
+    const query = positionId ? `?position_id=${positionId}` : "";
+    return request<RecommendationsResponse>(
+      `/api/v1/feedback/recommendations${query}`,
+      {},
+      token,
+    );
+  },
+  feedbackPlan(token: string, positionId?: number | null) {
+    const query = positionId ? `?position_id=${positionId}` : "";
+    return request<PlanResponse>(`/api/v1/feedback/plan${query}`, {}, token);
+  },
+  createFeedbackPlan(token: string, positionId?: number | null) {
+    return request<PlanResponse>(
+      "/api/v1/feedback/plan",
+      {
+        method: "POST",
+        body: JSON.stringify({ position_id: positionId ?? null }),
+      },
+      token,
+    );
+  },
+  updatePlanTask(token: string, taskId: number, done: boolean) {
+    return request<PlanTask>(
+      `/api/v1/feedback/plan/tasks/${taskId}`,
+      { method: "PATCH", body: JSON.stringify({ done }) },
+      token,
+    );
+  },
+  feedbackGrowth(token: string, positionId?: number | null) {
+    const query = positionId ? `?position_id=${positionId}` : "";
+    return request<GrowthResponse>(`/api/v1/feedback/growth${query}`, {}, token);
+  },
+  createRetest(token: string, preSessionId: number) {
+    return request<RetestCreateResponse>(
+      "/api/v1/feedback/retest",
+      {
+        method: "POST",
+        body: JSON.stringify({ pre_session_id: preSessionId }),
+      },
+      token,
+    );
+  },
+  compareRetest(token: string, pre: number, post: number) {
+    return request<RetestCompareResponse>(
+      `/api/v1/feedback/retest/compare?pre=${pre}&post=${post}`,
+      {},
+      token,
+    );
   },
 };

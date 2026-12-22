@@ -5,6 +5,7 @@ from app.api import (
     admin_content,
     auth,
     evaluation,
+    feedback,
     knowledge,
     me,
     positions,
@@ -20,6 +21,7 @@ api_router.include_router(users.router)
 api_router.include_router(teacher.router)
 api_router.include_router(sessions.router)
 api_router.include_router(evaluation.router)
+api_router.include_router(feedback.router)
 api_router.include_router(positions.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(admin_catalog.router)

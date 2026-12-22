@@ -605,7 +605,7 @@ export default function MePage() {
           </section>
 
           <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-[#173f33]/10 pt-5 text-xs text-[#78847c]">
-            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 5 评分引擎与报告</span>
+            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 6 闭环反馈</span>
             <span className="font-mono">FastAPI · JWT · PostgreSQL 16</span>
           </footer>
         </main>

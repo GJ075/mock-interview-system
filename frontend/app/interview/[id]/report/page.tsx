@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { SiteHeader } from "@/components/SiteHeader";
@@ -201,6 +201,7 @@ function featureItems(turn: TurnEvaluation): [string, string][] {
 
 export default function InterviewReportPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const sessionId = Number(params.id);
   const [token, setToken] = useState<string | null>(null);
   const [checkedAuth, setCheckedAuth] = useState(false);
@@ -211,6 +212,8 @@ export default function InterviewReportPage() {
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"markdown" | "pdf" | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [retestBusy, setRetestBusy] = useState(false);
+  const [retestError, setRetestError] = useState<string | null>(null);
 
   useEffect(() => {
     const storedToken = getStoredToken();
@@ -299,6 +302,27 @@ export default function InterviewReportPage() {
       }
     } finally {
       setExporting(null);
+    }
+  }
+
+  async function handleStartRetest() {
+    if (!token || !report || retestBusy) {
+      return;
+    }
+    setRetestBusy(true);
+    setRetestError(null);
+    try {
+      const result = await api.createRetest(token, report.session_id);
+      router.push(`/interview/${result.session.id}`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearStoredToken();
+        setToken(null);
+      } else {
+        setRetestError(err instanceof ApiError ? err.message : "创建复测场失败");
+      }
+    } finally {
+      setRetestBusy(false);
     }
   }
 
@@ -516,6 +540,20 @@ export default function InterviewReportPage() {
           >
             {exporting === "pdf" ? "正在导出 PDF…" : "导出 PDF 报告"}
           </button>
+          <button
+            type="button"
+            onClick={handleStartRetest}
+            disabled={retestBusy}
+            className="rounded-sm border border-[#173f33]/25 bg-[#fdfbf7] px-5 py-2.5 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/45 disabled:opacity-60"
+          >
+            {retestBusy ? "正在创建复测场…" : "基于本场开始复测"}
+          </button>
+          <Link
+            href={`/feedback?position_id=${report.position_id}`}
+            className="rounded-sm border border-[#173f33]/20 px-5 py-2.5 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/40"
+          >
+            查看闭环反馈
+          </Link>
           <Link
             href={`/interview/${report.session_id}/replay`}
             className="rounded-sm border border-[#173f33]/20 px-5 py-2.5 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/40"
@@ -532,6 +570,11 @@ export default function InterviewReportPage() {
         {exportError && (
           <p role="alert" className="mt-3 text-sm text-[#8f3523]">
             {exportError}
+          </p>
+        )}
+        {retestError && (
+          <p role="alert" className="mt-3 text-sm text-[#8f3523]">
+            {retestError}
           </p>
         )}
       </section>
@@ -837,7 +880,7 @@ export default function InterviewReportPage() {
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-[#173f33]/10 pt-5 text-xs text-[#87938b]">
         <span>
-          大学生模拟面试智能评估与闭环反馈系统 · 阶段 5 评分引擎与报告
+          大学生模拟面试智能评估与闭环反馈系统 · 阶段 6 闭环反馈
         </span>
         <Link href="/me" className="font-medium text-[#526158] hover:text-[#173f33]">
           返回个人中心
