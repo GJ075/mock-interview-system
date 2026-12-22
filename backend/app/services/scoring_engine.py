@@ -264,6 +264,22 @@ def _rule_content_score(
     return score, hit_points, miss_points, note, coverage.coverage
 
 
+def _normalize_for_match(text: str) -> str:
+    return re.sub(r"[^0-9A-Za-z一-鿿]+", "", text or "").lower()
+
+
+def _extract_quoted_fragments(evidence: str) -> list[str]:
+    fragments: list[str] = []
+    patterns = (
+        r"[“\"]([^”\"]{4,})[”\"]",
+        r"[「『]([^」』]{4,})[」』]",
+        r"[‘']([^’']{4,})[’']",
+    )
+    for pattern in patterns:
+        fragments.extend(re.findall(pattern, evidence or ""))
+    return [item.strip() for item in fragments if item.strip()]
+
+
 def _validate_llm_payload(
     data: dict, answer: str, reference_points: list[str], heuristic_hits: list[str], heuristic_misses: list[str]
 ) -> tuple[float, str, list[str], list[str]]:
@@ -275,9 +291,16 @@ def _validate_llm_payload(
         raise LLMError("评分结果缺少 evidence")
     hit_points = _coerce_points(data.get("hit_points"), heuristic_hits)
     miss_points = _coerce_points(data.get("miss_points"), heuristic_misses)
-    quote = _select_excerpt(answer, reference_points, max_len=24)
-    if quote and quote not in raw_evidence and len(quote) >= 4:
-        raise LLMError("evidence 未引用回答原句")
+    normalized_answer = _normalize_for_match(answer)
+    fragments = _extract_quoted_fragments(raw_evidence)
+    if not fragments:
+        raise LLMError("evidence 未引用回答原句（需用引号标出回答原文片段）")
+    if not any(
+        len(_normalize_for_match(fragment)) >= 4
+        and _normalize_for_match(fragment) in normalized_answer
+        for fragment in fragments
+    ):
+        raise LLMError("evidence 引号片段不是回答原文子串")
     return clamp_score(float(raw_score)), raw_evidence, hit_points, miss_points
 
 
@@ -311,7 +334,7 @@ async def score_content_dimension(
             f"BARS 锚点（1/3/5 档）：1档={anchors.get('1', '')}；3档={anchors.get('3', '')}；5档={anchors.get('5', '')}\n"
             "评分要求：\n"
             "1. 分数范围 0-100，参照 BARS 锚点独立评分；回答没有依据的内容不得给高分。\n"
-            "2. evidence 必须引用考生回答原句（用引号标出），并说明命中/未命中的参考要点或检索片段编号。\n"
+            "2. evidence 必须用引号引用考生回答中的原文连续片段（不得改写或编造），并说明命中/未命中的参考要点或检索片段编号。\n"
             "3. 只输出 JSON，不要输出解释性前后缀，字段为："
             '{"score":0-100,"evidence":"...","hit_points":["..."],"miss_points":["..."]}'
         )
