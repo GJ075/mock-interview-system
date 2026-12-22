@@ -10,6 +10,7 @@ import {
   CompetencyDimension,
   KnowledgeSearchResponse,
   Position,
+  PositionOverview,
   SkillTreeNode,
   SkillTree,
 } from "@/lib/api";
@@ -72,6 +73,7 @@ export default function PositionsPage() {
   const [token, setToken] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [overview, setOverview] = useState<PositionOverview | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [tree, setTree] = useState<SkillTree | null>(null);
   const [competency, setCompetency] = useState<CompetencyDimension[]>([]);
@@ -94,13 +96,13 @@ export default function PositionsPage() {
     }
 
     setToken(storedToken);
-    api
-      .positions(storedToken)
-      .then((list) => {
+    Promise.all([api.positions(storedToken), api.positionOverview(storedToken)])
+      .then(([list, overviewData]) => {
         if (cancelled) {
           return;
         }
         setPositions(list);
+        setOverview(overviewData);
         if (list.length > 0) {
           setSelectedId(list[0].id);
         }
@@ -218,19 +220,32 @@ export default function PositionsPage() {
                   岗位配置，驱动每一场面试。
                 </h1>
                 <p className="mt-4 max-w-2xl text-sm leading-7 text-[#637068]">
-                  每个岗位由描述、技能树、7 维能力模型、四类题库、资源池与知识库共同定义。当前已内置
-                  Java 后端与 Web 前端两个岗位，新增岗位只需在管理端补充数据。
+                  每个岗位由描述、技能树、7 维能力模型、四类题库、资源池与知识库共同定义。当前已配置的全部岗位汇总如下，新增岗位只需在管理端补充数据。
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {["2 个岗位", "52 个技能节点", "60 道题", "106 个知识片段"].map((item) => (
-                  <span
-                    key={item}
-                    className="rounded-full border border-[#173f33]/12 bg-[#fbf9f4]/80 px-3 py-1.5 text-xs font-medium text-[#3d5147]"
-                  >
-                    {item}
-                  </span>
-                ))}
+              <div className="flex flex-wrap gap-2" data-testid="position-overview-badges">
+                {overview
+                  ? [
+                      `${overview.positions} 个岗位`,
+                      `${overview.skill_nodes} 个技能节点`,
+                      `${overview.questions} 道题`,
+                      `${overview.knowledge_chunks} 个知识片段`,
+                    ].map((item) => (
+                      <span
+                        key={item}
+                        className="rounded-full border border-[#173f33]/12 bg-[#fbf9f4]/80 px-3 py-1.5 text-xs font-medium text-[#3d5147]"
+                      >
+                        {item}
+                      </span>
+                    ))
+                  : ["正在加载真实计数…"].map((item) => (
+                      <span
+                        key={item}
+                        className="rounded-full border border-[#173f33]/12 bg-[#fbf9f4]/80 px-3 py-1.5 text-xs font-medium text-[#3d5147]"
+                      >
+                        {item}
+                      </span>
+                    ))}
               </div>
             </div>
           </section>
@@ -302,7 +317,13 @@ export default function PositionsPage() {
                   );
                 })}
                 <div className="rounded-xl border border-[#a24c2f]/20 bg-[#f8ece5] p-4 text-xs leading-6 text-[#7d4b3d]">
-                  管理端可通过 Swagger 或 API 新增岗位、技能树、能力模型、题库与资源；仅加数据即可组卷。
+                  管理员可在「系统管理 → 岗位管理 / 题库管理 / 知识库管理 / 资源管理」中维护岗位、技能树、能力模型、题库、知识库与资源；仅加数据即可组卷。
+                  <Link
+                    href="/admin/positions"
+                    className="mt-2 inline-block font-medium underline decoration-[#a24c2f]/40 underline-offset-2"
+                  >
+                    进入内容管理 →
+                  </Link>
                 </div>
               </aside>
 

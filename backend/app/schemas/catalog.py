@@ -397,6 +397,16 @@ class KnowledgeImportOut(BaseModel):
     embedding_model: str
 
 
+class KnowledgeDocAdminOut(BaseModel):
+    id: int
+    position_id: int
+    title: str
+    source: str
+    embedding_model: str
+    chunk_count: int
+    created_at: datetime
+
+
 class KnowledgeSearchRequest(BaseModel):
     position_id: int = Field(ge=1)
     query: str = Field(min_length=1, max_length=1000)

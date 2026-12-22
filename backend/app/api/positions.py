@@ -1,12 +1,23 @@
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.errors import AppError
-from app.db.models import CompetencyModel, Position, SkillNode, User, UserRole
+from app.db.models import (
+    CompetencyModel,
+    KnowledgeChunk,
+    KnowledgeDoc,
+    Position,
+    Question,
+    Resource,
+    SkillNode,
+    User,
+    UserRole,
+)
 from app.db.session import get_db
 from app.schemas.catalog import CompetencyOut, PositionOut, SkillTreeNode, SkillTreeOut
+from app.schemas.positions import PositionOverviewOut
 
 router = APIRouter(prefix="/positions", tags=["positions"])
 
@@ -28,6 +39,46 @@ async def list_positions(
     if current_user.role != UserRole.admin.value:
         statement = statement.where(Position.is_active.is_(True))
     return list((await db.scalars(statement)).all())
+
+
+@router.get("/overview", response_model=PositionOverviewOut)
+async def positions_overview(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PositionOverviewOut:
+    position_filter = []
+    if current_user.role != UserRole.admin.value:
+        position_filter.append(Position.is_active.is_(True))
+
+    position_ids = select(Position.id).where(*position_filter)
+
+    async def count_rows(model, *conditions) -> int:
+        value = await db.scalar(select(func.count()).select_from(model).where(*conditions))
+        return int(value or 0)
+
+    knowledge_chunks = await db.scalar(
+        select(func.count(KnowledgeChunk.id))
+        .join(KnowledgeDoc, KnowledgeChunk.doc_id == KnowledgeDoc.id)
+        .where(KnowledgeDoc.position_id.in_(position_ids))
+    )
+    return PositionOverviewOut(
+        positions=await count_rows(Position, *position_filter),
+        skill_nodes=await count_rows(SkillNode, SkillNode.position_id.in_(position_ids)),
+        questions=await count_rows(Question, Question.position_id.in_(position_ids)),
+        knowledge_docs=await count_rows(
+            KnowledgeDoc, KnowledgeDoc.position_id.in_(position_ids)
+        ),
+        knowledge_chunks=int(knowledge_chunks or 0),
+        resources=await count_rows(
+            Resource,
+            Resource.skill_node_id.in_(
+                select(SkillNode.id).where(SkillNode.position_id.in_(position_ids))
+            ),
+        ),
+        competency_models=await count_rows(
+            CompetencyModel, CompetencyModel.position_id.in_(position_ids)
+        ),
+    )
 
 
 @router.get("/{position_id}/skill-tree", response_model=SkillTreeOut)

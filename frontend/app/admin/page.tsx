@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { AdminNav } from "@/components/AdminNav";
 import { SiteHeader } from "@/components/SiteHeader";
 import {
   AdminStatsResponse,
@@ -301,6 +302,7 @@ export default function AdminPage() {
 
   return shell(
     <div className="py-8 lg:py-10">
+      <AdminNav />
       <section className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-6 shadow-paper sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>

@@ -9,6 +9,7 @@ import {
   api,
   ApiError,
   DeleteMyDataResponse,
+  Position,
   SessionList,
   TeacherClassSummary,
   UpdateMePayload,
@@ -76,6 +77,7 @@ export default function MePage() {
   const [user, setUser] = useState<User | null>(null);
   const [form, setForm] = useState<ProfileForm | null>(null);
   const [sessions, setSessions] = useState<SessionList>({ items: [], total: 0 });
+  const [positions, setPositions] = useState<Position[]>([]);
   const [summary, setSummary] = useState<TeacherClassSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -99,9 +101,10 @@ export default function MePage() {
     async function loadProfile(authToken: string) {
       try {
         const me = await api.me(authToken);
-        const [sessionData, classSummary] = await Promise.all([
+        const [sessionData, classSummary, positionList] = await Promise.all([
           api.mySessions(authToken),
           me.role === "teacher" ? api.classSummary(authToken) : Promise.resolve(null),
+          api.positions(authToken),
         ]);
 
         if (cancelled) {
@@ -112,6 +115,7 @@ export default function MePage() {
         setForm(toProfileForm(me));
         setSessions(sessionData);
         setSummary(classSummary);
+        setPositions(positionList);
       } catch (err) {
         if (cancelled) {
           return;
@@ -157,7 +161,11 @@ export default function MePage() {
     if (form.targetPositionId.trim()) {
       const parsed = Number(form.targetPositionId.trim());
       if (!Number.isInteger(parsed) || parsed < 1) {
-        setFormError("目标岗位 ID 必须为正整数");
+        setFormError("请选择有效的目标岗位");
+        return;
+      }
+      if (positions.length > 0 && !positions.some((item) => item.id === parsed)) {
+        setFormError("所选目标岗位不存在，请重新选择");
         return;
       }
       targetPositionId = parsed;
@@ -333,7 +341,10 @@ export default function MePage() {
                   <div className="flex items-start justify-between gap-4">
                     <dt className="text-[#78847c]">意向岗位</dt>
                     <dd className="text-right text-[#2a3d33]">
-                      {user.target_position_id ? `岗位 #${user.target_position_id}` : "待填写"}
+                      {user.target_position_id
+                        ? positions.find((item) => item.id === user.target_position_id)?.name ??
+                          `岗位 #${user.target_position_id}`
+                        : "未选择"}
                     </dd>
                   </div>
                   <div className="flex items-start justify-between gap-4">
@@ -493,21 +504,24 @@ export default function MePage() {
                 </label>
 
                 <label className="block text-sm font-medium text-[#33473d]">
-                  目标岗位 ID
+                  目标岗位
                   <span className="ml-2 text-xs font-normal text-[#87938b]">
-                    求职意向 · 岗位库已接入（1 = Java 后端，2 = Web 前端）
+                    求职意向 · 从已配置岗位中选择
                   </span>
-                  <input
+                  <select
                     className={inputClass}
-                    type="number"
                     id="profile_target_position_id"
                     name="target_position_id"
-                    min={1}
-                    step={1}
                     value={form.targetPositionId}
                     onChange={(event) => updateField("targetPositionId", event.target.value)}
-                    placeholder="选填，正整数"
-                  />
+                  >
+                    <option value="">未选择（不设置意向岗位）</option>
+                    {positions.map((position) => (
+                      <option key={position.id} value={position.id}>
+                        {position.name}（{position.code}）
+                      </option>
+                    ))}
+                  </select>
                 </label>
 
                 {formError && (

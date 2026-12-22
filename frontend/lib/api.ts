@@ -674,6 +674,119 @@ export type Position = {
   updated_at: string;
 };
 
+export type PositionOverview = {
+  positions: number;
+  skill_nodes: number;
+  questions: number;
+  knowledge_docs: number;
+  knowledge_chunks: number;
+  resources: number;
+  competency_models: number;
+};
+
+export type PositionCreatePayload = {
+  code: string;
+  name: string;
+  description: string;
+  tech_stack?: string[];
+  interview_template?: Record<string, unknown>;
+  is_active?: boolean;
+};
+
+export type SkillNodeCreatePayload = {
+  parent_id?: number | null;
+  name: string;
+  weight: number;
+};
+
+export type CompetencyCreatePayload = {
+  dimension: string;
+  weight: number;
+  anchors: Record<string, string>;
+};
+
+export type QuestionRecord = {
+  id: number;
+  position_id: number;
+  skill_node_id: number;
+  category: string;
+  difficulty: number;
+  stem: string;
+  reference_points: string[];
+  followup_hints: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type QuestionCreatePayload = {
+  position_id: number;
+  skill_node_id: number;
+  category: string;
+  difficulty: number;
+  stem: string;
+  reference_points: string[];
+  followup_hints: string[];
+};
+
+export type QuestionImportItemPayload = {
+  skill_node_path: string;
+  category: string;
+  difficulty: number;
+  stem: string;
+  reference_points: string[];
+  followup_hints: string[];
+};
+
+export type QuestionImportPayload = {
+  position_id?: number | null;
+  position_code?: string;
+  questions: QuestionImportItemPayload[];
+};
+
+export type QuestionImportResult = {
+  created: number;
+  question_ids: number[];
+};
+
+export type ResourceRecord = {
+  id: number;
+  skill_node_id: number;
+  title: string;
+  type: string;
+  url: string | null;
+  content: string | null;
+  reason_template: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ResourcePayload = {
+  skill_node_id: number;
+  title: string;
+  type: string;
+  url?: string | null;
+  content?: string | null;
+  reason_template: string;
+};
+
+export type AdminKnowledgeDoc = {
+  id: number;
+  position_id: number;
+  title: string;
+  source: string;
+  embedding_model: string;
+  chunk_count: number;
+  created_at: string;
+};
+
+export type KnowledgeImportPayload = {
+  position_id: number;
+  title: string;
+  source: string;
+  content: string;
+  replace: boolean;
+};
+
 export type SkillTreeNode = {
   id: number;
   name: string;
@@ -812,6 +925,68 @@ export const api = {
   },
   positions(token: string) {
     return request<Position[]>("/api/v1/positions", {}, token);
+  },
+  positionOverview(token: string) {
+    return request<PositionOverview>("/api/v1/positions/overview", {}, token);
+  },
+  adminCreatePosition(token: string, payload: PositionCreatePayload) {
+    return request<Position>(
+      "/api/v1/admin/positions",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminUpdatePosition(token: string, positionId: number, payload: Partial<PositionCreatePayload>) {
+    return request<Position>(
+      `/api/v1/admin/positions/${positionId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminDeletePosition(token: string, positionId: number) {
+    return request<null>(`/api/v1/admin/positions/${positionId}`, { method: "DELETE" }, token);
+  },
+  adminCreateSkillNode(token: string, positionId: number, payload: SkillNodeCreatePayload) {
+    return request<SkillTreeNode & { position_id: number }>(
+      `/api/v1/admin/positions/${positionId}/skill-nodes`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminUpdateSkillNode(
+    token: string,
+    nodeId: number,
+    payload: Partial<SkillNodeCreatePayload>,
+  ) {
+    return request<SkillTreeNode & { position_id: number }>(
+      `/api/v1/admin/skill-nodes/${nodeId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminDeleteSkillNode(token: string, nodeId: number) {
+    return request<null>(`/api/v1/admin/skill-nodes/${nodeId}`, { method: "DELETE" }, token);
+  },
+  adminCreateCompetency(token: string, positionId: number, payload: CompetencyCreatePayload) {
+    return request<CompetencyDimension>(
+      `/api/v1/admin/positions/${positionId}/competency`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminUpdateCompetency(
+    token: string,
+    competencyId: number,
+    payload: Partial<CompetencyCreatePayload>,
+  ) {
+    return request<CompetencyDimension>(
+      `/api/v1/admin/competency/${competencyId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminDeleteCompetency(token: string, competencyId: number) {
+    return request<null>(`/api/v1/admin/competency/${competencyId}`, { method: "DELETE" }, token);
   },
   skillTree(token: string, positionId: number) {
     return request<SkillTree>(`/api/v1/positions/${positionId}/skill-tree`, {}, token);
@@ -1055,6 +1230,108 @@ export const api = {
       {},
       token,
     );
+  },
+  adminQuestions(
+    token: string,
+    params: {
+      positionId?: number;
+      skillNodeId?: number;
+      category?: string;
+      difficulty?: number;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) {
+    const query = new URLSearchParams();
+    if (params.positionId) query.set("position_id", String(params.positionId));
+    if (params.skillNodeId) query.set("skill_node_id", String(params.skillNodeId));
+    if (params.category) query.set("category", params.category);
+    if (params.difficulty) query.set("difficulty", String(params.difficulty));
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.offset) query.set("offset", String(params.offset));
+    const suffix = query.toString();
+    return request<QuestionRecord[]>(
+      `/api/v1/admin/questions${suffix ? `?${suffix}` : ""}`,
+      {},
+      token,
+    );
+  },
+  adminCreateQuestion(token: string, payload: QuestionCreatePayload) {
+    return request<QuestionRecord>(
+      "/api/v1/admin/questions",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminUpdateQuestion(token: string, questionId: number, payload: Partial<QuestionCreatePayload>) {
+    return request<QuestionRecord>(
+      `/api/v1/admin/questions/${questionId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminDeleteQuestion(token: string, questionId: number) {
+    return request<null>(`/api/v1/admin/questions/${questionId}`, { method: "DELETE" }, token);
+  },
+  adminImportQuestionsJson(token: string, payload: QuestionImportPayload) {
+    return request<QuestionImportResult>(
+      "/api/v1/admin/questions/import",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+  adminImportQuestionsCsv(token: string, csvText: string) {
+    return request<QuestionImportResult>(
+      "/api/v1/admin/questions/import",
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/csv; charset=utf-8" },
+        body: csvText,
+      },
+      token,
+    );
+  },
+  adminKnowledgeDocs(token: string, positionId?: number) {
+    const query = positionId ? `?position_id=${positionId}` : "";
+    return request<AdminKnowledgeDoc[]>(`/api/v1/admin/knowledge${query}`, {}, token);
+  },
+  adminImportKnowledge(token: string, payload: KnowledgeImportPayload) {
+    return request<{
+      doc_id: number;
+      position_id: number;
+      title: string;
+      source: string;
+      chunk_count: number;
+      embedding_model: string;
+    }>("/api/v1/admin/knowledge/import", { method: "POST", body: JSON.stringify(payload) }, token);
+  },
+  adminDeleteKnowledge(token: string, docId: number) {
+    return request<null>(`/api/v1/admin/knowledge/${docId}`, { method: "DELETE" }, token);
+  },
+  adminResources(token: string, positionId?: number) {
+    const query = positionId ? `?position_id=${positionId}` : "";
+    return request<ResourceRecord[]>(`/api/v1/admin/resources${query}`, {}, token);
+  },
+  adminCreateResource(token: string, payload: ResourcePayload) {
+    return request<ResourceRecord>(
+      "/api/v1/admin/resources",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminUpdateResource(token: string, resourceId: number, payload: Partial<ResourcePayload>) {
+    return request<ResourceRecord>(
+      `/api/v1/admin/resources/${resourceId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token,
+    );
+  },
+  adminDeleteResource(token: string, resourceId: number) {
+    return request<null>(`/api/v1/admin/resources/${resourceId}`, { method: "DELETE" }, token);
   },
   deleteMyData(token: string) {
     return request<DeleteMyDataResponse>(

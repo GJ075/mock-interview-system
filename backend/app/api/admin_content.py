@@ -5,9 +5,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_roles
 from app.core.errors import AppError
-from app.db.models import Position, Question, Resource, SkillNode, User, UserRole
+from app.db.models import (
+    KnowledgeChunk,
+    KnowledgeDoc,
+    Position,
+    Question,
+    Resource,
+    SkillNode,
+    User,
+    UserRole,
+)
 from app.db.session import get_db
 from app.schemas.catalog import (
+    KnowledgeDocAdminOut,
     KnowledgeImportOut,
     KnowledgeImportRequest,
     QuestionCategory,
@@ -339,3 +349,53 @@ async def import_knowledge(
         replace=payload.replace,
     )
     return KnowledgeImportOut(**result)
+
+
+@router.get("/knowledge", response_model=list[KnowledgeDocAdminOut])
+async def list_knowledge_docs(
+    position_id: int | None = Query(default=None, ge=1),
+    _: User = Depends(admin_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[KnowledgeDocAdminOut]:
+    statement = select(KnowledgeDoc).order_by(KnowledgeDoc.id.desc())
+    if position_id is not None:
+        statement = statement.where(KnowledgeDoc.position_id == position_id)
+    docs = list((await db.scalars(statement)).all())
+    if not docs:
+        return []
+    doc_ids = [doc.id for doc in docs]
+    chunk_counts = dict(
+        (
+            await db.execute(
+                select(KnowledgeChunk.doc_id, func.count(KnowledgeChunk.id))
+                .where(KnowledgeChunk.doc_id.in_(doc_ids))
+                .group_by(KnowledgeChunk.doc_id)
+            )
+        ).all()
+    )
+    return [
+        KnowledgeDocAdminOut(
+            id=doc.id,
+            position_id=doc.position_id,
+            title=doc.title,
+            source=doc.source,
+            embedding_model=doc.embedding_model,
+            chunk_count=int(chunk_counts.get(doc.id, 0)),
+            created_at=doc.created_at,
+        )
+        for doc in docs
+    ]
+
+
+@router.delete("/knowledge/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_knowledge_doc(
+    doc_id: int,
+    _: User = Depends(admin_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    doc = await db.get(KnowledgeDoc, doc_id)
+    if doc is None:
+        raise AppError("KNOWLEDGE_DOC_NOT_FOUND", "知识文档不存在", 404)
+    await db.delete(doc)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
