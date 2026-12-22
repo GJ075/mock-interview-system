@@ -381,7 +381,7 @@ export default function InterviewSetupPage() {
                         <span className="block text-sm font-semibold text-[#223c31]">
                           语音作答
                           <span className="ml-2 rounded-full bg-[#e4e6f2] px-2 py-0.5 text-[10px] font-medium text-[#3e4a78]">
-                            阶段 4
+                            已交付
                           </span>
                         </span>
                         <span className="mt-1 block text-xs leading-6 text-[#78847c]">

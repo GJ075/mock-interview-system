@@ -2,7 +2,7 @@
 
 面向 Java 后端与 Web 前端两个岗位，提供“模拟面试 — 智能评估 — 闭环反馈”的岗位配置驱动 Web 系统。
 
-> 当前进度：**阶段 7 系统管理与降级安全**。已实现六模块闭环：账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试、逐题逐维评分引擎与报告导出、闭环反馈（诊断/推荐/计划/成长曲线/复测对比）、系统管理（统计、模型配置、审计日志、备份脚本、本人数据删除）与 LLM/ASR/Embedding 降级全链路；阶段 8 将进行测试与答辩准备。
+> 当前进度：**阶段 8 测试与答辩准备（全部阶段完成）**。六模块全部交付：账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试、逐题逐维评分引擎与报告导出、闭环反馈（诊断/推荐/计划/成长曲线/复测对比）、系统管理（统计、模型配置、审计日志、备份脚本、本人数据删除）与 LLM/ASR/Embedding 降级全链路；已完成全量回归、评分合理性验证、三类降级独立故障注入、第三岗位配置驱动证明、演示数据预置、测试报告与 10 分钟答辩演示脚本。
 
 ## 技术栈
 
@@ -28,12 +28,16 @@ cd mock-interview-system
 cp .env.example .env
 docker compose up --build -d
 docker compose exec api python -m app.scripts.seed_catalog
+# 可选：为演示学生预置 3 场已评估面试（含复测）与诊断/一周计划（幂等）
+docker compose exec api python -m app.scripts.seed_demo
 ```
 
 说明：
 
 - `docker compose up` 时 API 容器自动执行 `alembic upgrade head`，并在 `SEED_DEMO_ACCOUNTS=true` 时写入/重置演示账号。
 - `seed_catalog` 写入两岗位、技能树、能力模型、题库、资源与知识库，可重复执行；内容未变化时不会重复向量化。
+- `seed_demo` 为演示学生 `student@example.com` 预置 3 场文字面试（前测、平行复测、第三场）并生成短板诊断与一周练习计划；通过 `audit_logs.action=seed_demo` 幂等，重复执行会输出 `skipped=true`；正式答辩前可执行。
+- 测试材料：`TEST_REPORT.md`（测试报告、评分合理性验证结果、降级/安全/配置驱动证据、§1 20 条对照与 §12 审核清单）；`DEMO_SCRIPT.md`（10 分钟答辩演示脚本）；评分验证脚本 `docker compose exec api python -m app.scripts.validate_scoring`。
 - `.env.example` 默认 `EMBEDDING_MODE=hash`（无外部模型即可运行，数据库会标注 `dev-hash-1024`）；使用真实 BGE-M3 请按下方“Embedding 配置”修改本地 `.env` 后重新执行 `seed_catalog`。
 - `.env.example` 默认 `ASR_MODE=disabled`（语音上传自动切文字兜底）；使用本地 ASR 请设 `ASR_MODE=whisper_local`，首次识别会将 faster-whisper small（约 464MB）下载到 `asr_models` 卷；也可设 `ASR_MODE=openai` 并配置 `ASR_BASE_URL` / `ASR_API_KEY`。
 - 音频加密密钥 `AUDIO_ENCRYPTION_KEY` 仅放本地 `.env`（Fernet key，可由 `base64.urlsafe_b64encode(secrets.token_bytes(32))` 生成）；缺失或为占位符时从 `JWT_SECRET` 派生本地密钥。
@@ -48,6 +52,7 @@ docker compose exec api python -m app.scripts.seed_catalog
 | 登录页 / 个人中心 | http://localhost:3000/login、/me | 三账号统一入口 |
 | 闭环反馈页面 | http://localhost:3000/feedback、/feedback/retest | 登录后查看短板诊断、资源推荐、一周计划、成长曲线与复测对比 |
 | 系统管理页面 | http://localhost:3000/admin | 仅管理员可访问：统计、模型配置、审计日志、备份说明 |
+| 测试与演示材料 | `TEST_REPORT.md`、`DEMO_SCRIPT.md` | 测试报告/审核清单；10 分钟答辩演示脚本 |
 | 后端健康检查 | http://localhost:8100/health | HTTP 200，返回 `{"status":"ok",...}` |
 | API 文档 | http://localhost:8100/docs | Swagger UI |
 | PostgreSQL | localhost:5433 | 容器健康（`pgvector/pgvector:pg16`） |
@@ -184,7 +189,7 @@ docker compose down
 
 本阶段**不包含**：系统管理（统计、模型配置、审计日志查询、备份脚本、数据删除）与降级全链路演示，将在阶段 7 实现。
 
-## 当前阶段（阶段 7）交付范围
+## 已完成模块（阶段 7）交付范围
 
 - 数据库迁移 `0007_admin`：新增 `model_configs`（provider 唯一、model_name、base_url、quota、degrade_policy JSONB、is_active），预置 `deepseek` / `embedding` / `asr` 三条默认登记；密钥不入库
 - 管理员统计 `GET /api/v1/admin/stats`（仅 admin；学生/教师/未登录 401/403）：
@@ -212,6 +217,22 @@ docker compose down
 - 前端 `/admin` 系统管理页：统计卡片、岗位分布与等级分布、常见短板、三 provider 模型配置表单（保存后自动刷新审计）、审计日志动作筛选与分页、备份命令与降级/删除说明；非管理员显示无权访问；个人中心数据删除弹窗；导航/首页/个人中心文案更新为阶段 7
 
 本阶段**不包含**：阶段 8 的完整测试用例表、演示数据预置、演示脚本与论文材料整理。
+
+## 当前阶段（阶段 8）测试与答辩准备
+
+- 测试报告 `TEST_REPORT.md`：
+  - 全量回归：阶段 8 综合脚本 62/62（账号与 RBAC、岗位题库与知识库、语音链路、评估与报告、安全测试、闭环反馈、模拟面试、系统管理）；并汇总阶段 5–7 验收记录
+  - §11 评分合理性验证：`backend/app/scripts/validate_scoring.py` 在真实题库 5 题上构造高/中/低三档回答，高>中>低 5/5（平均 96.1 / 56.8 / 24.5）；同一回答重复 3 次最大分差 0.0（明确标注为规则降级评分器结果，不代表 LLM 路径）；两维故意拉开的对照回答展示维度区分（技术要点型 技术正确性 95.0 vs 逻辑严谨性 77.5；结构堆砌型 逻辑严谨性 75.0 vs 技术正确性 30.0）
+  - 降级测试：LLM/Embedding/ASR 三类分别独立故障注入，会话 #22/#23/#24 分别 9/9、8/8、8/8 通过，均完成面试并生成报告，降级事件入会话/报告/审计与前端明示
+  - 安全测试：RBAC 越权、未授权录音、加密音频回放权限、删除数据后音频文件不存在、bcrypt 密码、仓库无密钥/录音/数据库/备份入库
+  - 配置驱动：仅经管理端 API 新增第三岗位（技能节点 + 7 维能力 + 题目）→ 学生建场→作答→4 维报告（42.6）→ 回放→清理，零代码改动
+  - 如实限制：未配置真实 DeepSeek Key（LLM 在线路径）与云端 ASR Key；Chrome 授权弹窗/取消/同意与 MediaRecorder 可用性已测，真实硬件麦克风采集需在有麦克风的桌面 Chrome 复核（阶段 4 已用 Web Audio 注入流验证真实上传链路）
+- 演示数据预置 `backend/app/scripts/seed_demo.py`：为学生 `student@example.com` 预置 #17 前测（26.4）、#18 平行复测（96.1，`is_retest_of=17`，提升 +69.7）、#19 第三场（56.8），并生成诊断（依据最近 2 场 #18/#19）与练习计划；幂等可重复执行
+- 答辩演示脚本 `DEMO_SCRIPT.md`：0:00–10:00 逐段时间表、页面路径、操作步骤、讲解要点与应急降级预案
+- 最终审核清单：`TEST_REPORT.md` 第 9–10 节逐项对照设计书 §12（13 项）与 §1（20 条），并如实标注未验证事项
+- 版本：`/health` 返回 `version=0.9.0`；迁移保持 `0007_admin (head)`
+
+本阶段**不包含**：论文正文、文献综述、开题报告与外文翻译等论文侧材料（不在本系统仓库范围）。
 
 ## 核心接口
 
@@ -513,7 +534,9 @@ mock-interview-system/
 │   │   │   └── system_admin.py       # 统计、模型配置、审计查询与本人数据删除
 │   │   └── scripts/
 │   │       ├── seed_users.py
-│   │       └── seed_catalog.py
+│   │       ├── seed_catalog.py
+│   │       ├── seed_demo.py          # 3 场演示数据（含平行复测）与诊断/计划
+│   │       └── validate_scoring.py   # 评分合理性验证（三档排序/重复/维度区分）
 │   ├── templates/
 │   │   ├── questions_import.json
 │   │   └── questions_import.csv
@@ -555,6 +578,8 @@ mock-interview-system/
 │   └── .dockerignore
 ├── scripts/
 │   └── backup_db.sh                  # PostgreSQL pg_dump + gzip 备份脚本
+├── TEST_REPORT.md                    # 阶段 8 测试报告、评分验证与审核清单
+├── DEMO_SCRIPT.md                    # 10 分钟答辩演示脚本
 ├── .env.example
 ├── .gitignore
 ├── .gitattributes
@@ -618,6 +643,7 @@ pip install -r requirements.txt
 alembic upgrade head
 python -m app.scripts.seed_users
 python -m app.scripts.seed_catalog
+python -m app.scripts.seed_demo
 uvicorn app.main:app --reload --port 8100
 ```
 

@@ -723,7 +723,7 @@ gunzip -c backups/mock_interview-YYYYMMDD-HHMMSS.sql.gz | \\
       </section>
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-[#173f33]/10 pt-5 text-xs text-[#87938b]">
-        <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 7 系统管理与降级安全</span>
+        <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 8 测试与答辩准备</span>
         <Link href="/me" className="font-medium text-[#526158] hover:text-[#173f33]">
           返回个人中心
         </Link>

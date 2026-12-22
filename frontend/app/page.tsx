@@ -126,20 +126,19 @@ export default async function HomePage() {
             <div>
               <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
                 <span className="h-px w-9 bg-[#a24c2f]" />
-                2026 届毕业设计 · 阶段 7
+                2026 届毕业设计 · 阶段 8
               </div>
 
               <h1 className="mt-6 font-display text-5xl leading-[1.14] tracking-tight text-[#17231e] sm:text-6xl lg:text-7xl">
-                系统管理与降级安全
+                测试与答辩准备
                 <br />
                 <span className="text-[#2d6a55]">已就绪。</span>
               </h1>
 
               <p className="mt-7 max-w-xl text-[15px] leading-8 text-[#526158]">
-                系统现已完成六模块闭环：管理员可查看真实聚合统计（场次、岗位分布、平均分、常见短板）、
-                管理模型配置（密钥只读 .env，模型/配额/降级策略登记入审计）与检索审计日志；
-                提供 PostgreSQL 备份脚本与本人数据一键删除（同步清除加密音频）；DeepSeek、ASR、Embedding
-                降级链路在会话、回放与报告中全程明示。
+                六模块全部交付并完成全量验收：功能/异常/越权用例、评分合理性验证（高/中/低三档、重复一致性与维度区分）、
+                LLM/ASR/Embedding 降级测试、安全与授权删除、Chrome 录音授权流程、第三岗位配置驱动证明；
+                演示数据预置 3 场含复测记录，答辩演示脚本可按 10 分钟跑完主链路，测试报告与审核清单逐项可查。
               </p>
 
               <div className="mt-9 flex flex-wrap items-center gap-3">
@@ -208,7 +207,7 @@ export default async function HomePage() {
                 <div className="flex items-baseline justify-between gap-4">
                   <dt className="text-sm text-[#5d6b63]">API 版本</dt>
                   <dd className="font-mono text-sm text-[#223c31]">
-                    {health.payload?.version ?? "0.8.0"}
+                    {health.payload?.version ?? "0.9.0"}
                   </dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-4">
@@ -221,16 +220,16 @@ export default async function HomePage() {
 
               <div className="mt-6 border-t border-[#173f33]/10 pt-5">
                 <p className="text-[11px] font-semibold tracking-[0.18em] text-[#7b877f]">
-                  阶段 7 交付
+                  阶段 8 交付
                 </p>
                 <ul className="mt-3 space-y-2.5 text-sm text-[#3d5147]">
                   {[
-                    "管理员统计：场次/岗位分布/平均分/常见短板",
-                    "模型配置：密钥只读 .env，模型/配额/降级策略登记",
-                    "审计日志：按动作/用户筛选与分页查看",
-                    "PostgreSQL 备份脚本 pg_dump + gzip 与恢复说明",
-                    "本人数据一键删除：记录与加密音频文件同步清除",
-                    "LLM/ASR/Embedding 降级全链路前端明示",
+                    "全量功能/异常/越权用例回归（测试报告逐项可查）",
+                    "评分合理性验证：三档排序、重复一致性与维度区分",
+                    "LLM/ASR/Embedding 三类降级独立故障注入",
+                    "演示数据预置：1 名学生 3 场记录含平行复测",
+                    "第三岗位仅加数据即可组卷、面试与评分",
+                    "10 分钟答辩演示脚本与最终审核清单",
                   ].map(
                     (item) => (
                       <li key={item} className="flex items-center gap-2.5">
@@ -314,7 +313,7 @@ export default async function HomePage() {
                 六模块实施路线
               </h2>
               <p className="mt-3 text-sm leading-7 text-[#637068]">
-                用户与账号、岗位题库、模拟面试（文字/语音）、智能评估与报告、闭环反馈与复测、系统管理与降级安全已在阶段 1–7 交付；阶段 8 将进行测试与答辩准备。
+                用户与账号、岗位题库、模拟面试（文字/语音）、智能评估与报告、闭环反馈与复测、系统管理与降级安全已在阶段 1–7 交付；阶段 8 已完成全量测试、演示数据预置与答辩准备。
               </p>
             </div>
 
@@ -354,7 +353,7 @@ export default async function HomePage() {
 
         <footer className="border-t border-[#173f33]/10 bg-[#ede8dc]/60">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-6 py-6 text-xs text-[#78847c] sm:flex-row sm:items-center sm:justify-between lg:px-10">
-            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 7 系统管理与降级安全</p>
+            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 8 测试与答辩准备</p>
             <p className="font-mono">Next.js 15 · FastAPI · PostgreSQL 16 / pgvector</p>
           </div>
         </footer>
