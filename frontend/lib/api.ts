@@ -323,6 +323,10 @@ export type ReportResponse = {
   highlights: string[];
   weaknesses: string[];
   suggestions: string[];
+  feedback_generation_method?: string;
+  feedback_model?: string | null;
+  feedback_prompt_version?: string | null;
+  feedback_degraded_reason?: string | null;
   peer_avg_snapshot: PeerAvgSnapshot;
   created_at: string;
   evaluated_at: string | null;

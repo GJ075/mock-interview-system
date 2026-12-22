@@ -50,6 +50,10 @@ class ReportOut(BaseModel):
     highlights: list[str]
     weaknesses: list[str]
     suggestions: list[str]
+    feedback_generation_method: str = "template"
+    feedback_model: str | None = None
+    feedback_prompt_version: str | None = None
+    feedback_degraded_reason: str | None = None
     peer_avg_snapshot: dict
     created_at: datetime
     evaluated_at: datetime | None = None

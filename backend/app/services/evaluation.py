@@ -22,6 +22,7 @@ from app.schemas.interview import DegradedEventOut
 from app.services.knowledge import rag_mode_info, search_knowledge
 from app.services.llm import llm_client
 from app.services.llm_log import log_llm_call
+from app.services.report_feedback import generate_report_feedback
 from app.services.scoring_engine import (
     CONTENT_DIMENSIONS,
     CONTENT_PROMPT_VERSION,
@@ -521,6 +522,74 @@ async def evaluate_session(
         scored_turns=scored_turns,
         turn_miss_points=turn_miss_points,
     )
+    turns_evidence: list[dict] = []
+    for turn in scored_turns:
+        plan_item = _plan_item(session, turn)
+        dimension_evidence = []
+        for dimension in (*CONTENT_DIMENSIONS, *EXPRESSION_DIMENSIONS):
+            result = turn_results[turn.id].get(dimension)
+            if result is None:
+                continue
+            dimension_evidence.append(
+                {
+                    "dimension": dimension,
+                    "score": result.score,
+                    "evidence": result.evidence[:500],
+                    "hit_points": result.hit_points[:6],
+                    "miss_points": result.miss_points[:6],
+                    "source": result.source,
+                }
+            )
+        turns_evidence.append(
+            {
+                "turn_index": turn.turn_index,
+                "question_index": turn.question_index,
+                "is_followup": turn.is_followup,
+                "question": turn.question_text,
+                "reference_points": [
+                    str(point).strip()
+                    for point in (plan_item.get("reference_points") or [])
+                    if str(point).strip()
+                ],
+                "answer_excerpt": (turn.answer_text or "").strip()[:400],
+                "evaluations": dimension_evidence,
+            }
+        )
+    feedback_generation = await generate_report_feedback(
+        db,
+        user.id,
+        session_id=session.id,
+        position={"code": position.code, "name": position.name},
+        scores={
+            "total_score": total_score,
+            "grade": grade,
+            "content_score": content_score,
+            "expression_score": expression_score,
+            "content_dimensions": content_dim_scores,
+            "expression_dimensions": expression_dim_scores,
+        },
+        turns_evidence=turns_evidence,
+        template_feedback=(highlights, weaknesses, suggestions),
+    )
+    if feedback_generation.method == "llm":
+        highlights = feedback_generation.highlights
+        weaknesses = feedback_generation.weaknesses
+        suggestions = feedback_generation.suggestions
+    elif feedback_generation.degraded_reason == "llm_not_configured":
+        _add_degraded(
+            session,
+            "report_feedback",
+            "llm_not_configured",
+            "未配置 DeepSeek API Key，报告亮点/不足/建议由模板生成并标注生成方式。",
+        )
+    else:
+        _add_degraded(
+            session,
+            "report_feedback",
+            "llm_request_failed",
+            "报告亮点/不足/建议模型生成失败并重试 1 次，已降级为模板生成并标注生成方式。",
+        )
+    dimension_scores_payload["feedback_generation"] = feedback_generation.metadata()
     peer_snapshot = await _peer_average(db, session)
     now = _utcnow()
 
@@ -552,6 +621,9 @@ async def evaluate_session(
             "evaluation_count": len(eval_objects),
             "content_models": content_models,
             "llm_fallback_used": llm_fallback_used,
+            "feedback_generation_method": feedback_generation.method,
+            "feedback_model": feedback_generation.model,
+            "feedback_degraded_reason": feedback_generation.degraded_reason,
             "rag_available": rag_available,
             "expression_available": expression_available,
             "peer_sample_size": peer_snapshot.get("sample_size", 0),
@@ -653,6 +725,9 @@ async def get_report(db: AsyncSession, session_id: int, user: User) -> ReportOut
         for event in (session.degraded_events or [])
         if isinstance(event, dict) and {"stage", "reason", "message"} <= set(event)
     ]
+    feedback_meta = (report.dimension_scores or {}).get("feedback_generation") or {}
+    if not isinstance(feedback_meta, dict):
+        feedback_meta = {}
     return ReportOut(
         id=report.id,
         session_id=session.id,
@@ -668,6 +743,11 @@ async def get_report(db: AsyncSession, session_id: int, user: User) -> ReportOut
         highlights=report.highlights or [],
         weaknesses=report.weaknesses or [],
         suggestions=report.suggestions or [],
+        feedback_generation_method=feedback_meta.get("method") or "template",
+        feedback_model=feedback_meta.get("model"),
+        feedback_prompt_version=feedback_meta.get("prompt_version"),
+        feedback_degraded_reason=feedback_meta.get("degraded_reason")
+        or (None if feedback_meta else "legacy_template"),
         peer_avg_snapshot=report.peer_avg_snapshot or {},
         created_at=report.created_at,
         evaluated_at=report.updated_at,

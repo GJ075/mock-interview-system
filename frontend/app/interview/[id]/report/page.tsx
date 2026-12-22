@@ -747,37 +747,66 @@ export default function InterviewReportPage() {
         </section>
       </div>
 
-      <section className="mt-6 grid gap-6 lg:grid-cols-3">
-        <div className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-6 shadow-paper">
-          <h2 className="font-display text-xl text-[#1f5a45]">亮点</h2>
-          <ul className="mt-3 space-y-2.5 text-sm leading-7 text-[#4e5e55]">
-            {report.highlights.map((item, index) => (
-              <li key={index} className="rounded-xl bg-[#eaf1ea] px-4 py-2.5">
-                {item}
-              </li>
-            ))}
-          </ul>
+      <section className="mt-6">
+        <div
+          data-testid="feedback-generation"
+          className={`rounded-2xl border px-4 py-3 text-xs leading-6 ${
+            report.feedback_generation_method === "llm"
+              ? "border-[#173f33]/15 bg-[#eaf1ea] text-[#33473d]"
+              : "border-[#a24c2f]/20 bg-[#f8ece5] text-[#7d4b3d]"
+          }`}
+        >
+          {report.feedback_generation_method === "llm" ? (
+            <>
+              报告反馈生成方式：<strong>模型生成</strong>（{report.feedback_model ?? "—"} /{" "}
+              {report.feedback_prompt_version ?? "—"}），亮点、不足与建议基于逐题证据与要点命中生成。
+            </>
+          ) : (
+            <>
+              报告反馈生成方式：<strong>模板生成</strong>（
+              {report.feedback_degraded_reason === "llm_not_configured"
+                ? "未配置 DeepSeek API Key，未调用模型"
+                : report.feedback_degraded_reason === "llm_request_failed"
+                  ? "模型生成失败并重试 1 次后降级"
+                  : report.feedback_degraded_reason === "legacy_template"
+                    ? "历史报告未记录生成方式"
+                    : "模板生成"}
+              ）。
+            </>
+          )}
         </div>
-        <div className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-6 shadow-paper">
-          <h2 className="font-display text-xl text-[#8f3523]">待提升</h2>
-          <ul className="mt-3 space-y-2.5 text-sm leading-7 text-[#4e5e55]">
-            {report.weaknesses.map((item, index) => (
-              <li key={index} className="rounded-xl bg-[#f8ece5] px-4 py-2.5">
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-6 shadow-paper">
-          <h2 className="font-display text-xl text-[#223c31]">改进建议</h2>
-          <ol className="mt-3 space-y-2.5 text-sm leading-7 text-[#4e5e55]">
-            {report.suggestions.map((item, index) => (
-              <li key={index} className="flex gap-2 rounded-xl bg-[#f3eee3] px-4 py-2.5">
-                <span className="font-mono text-xs text-[#87938b]">{index + 1}.</span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ol>
+        <div className="mt-4 grid gap-6 lg:grid-cols-3">
+          <div className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-6 shadow-paper">
+            <h2 className="font-display text-xl text-[#1f5a45]">亮点</h2>
+            <ul className="mt-3 space-y-2.5 text-sm leading-7 text-[#4e5e55]">
+              {report.highlights.map((item, index) => (
+                <li key={index} className="rounded-xl bg-[#eaf1ea] px-4 py-2.5">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-6 shadow-paper">
+            <h2 className="font-display text-xl text-[#8f3523]">待提升</h2>
+            <ul className="mt-3 space-y-2.5 text-sm leading-7 text-[#4e5e55]">
+              {report.weaknesses.map((item, index) => (
+                <li key={index} className="rounded-xl bg-[#f8ece5] px-4 py-2.5">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-6 shadow-paper">
+            <h2 className="font-display text-xl text-[#223c31]">改进建议</h2>
+            <ol className="mt-3 space-y-2.5 text-sm leading-7 text-[#4e5e55]">
+              {report.suggestions.map((item, index) => (
+                <li key={index} className="flex gap-2 rounded-xl bg-[#f3eee3] px-4 py-2.5">
+                  <span className="font-mono text-xs text-[#87938b]">{index + 1}.</span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
         </div>
       </section>
 

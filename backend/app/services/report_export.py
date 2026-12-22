@@ -24,6 +24,24 @@ def _ensure_font() -> None:
         _font_registered = True
 
 
+def _feedback_generation_text(report: ReportOut) -> str:
+    if report.feedback_generation_method == "llm":
+        return (
+            f"反馈生成方式：模型生成（{report.feedback_model or '—'}"
+            f" / {report.feedback_prompt_version or '—'}），基于逐题证据与要点命中生成。"
+        )
+    reason = report.feedback_degraded_reason
+    if reason == "llm_not_configured":
+        detail = "未配置 DeepSeek API Key，使用模板生成"
+    elif reason == "llm_request_failed":
+        detail = "模型生成失败并重试 1 次后降级为模板生成"
+    elif reason == "legacy_template":
+        detail = "历史报告，未记录生成方式，按模板生成"
+    else:
+        detail = "模板生成"
+    return f"反馈生成方式：模板生成（{detail}）。"
+
+
 def _peer_text(report: ReportOut) -> str:
     peer = report.peer_avg_snapshot or {}
     sample_size = int(peer.get("sample_size") or 0)
@@ -133,6 +151,8 @@ def render_markdown(report: ReportOut) -> str:
             lines.append(f"| {dimension} | {float(own):.1f} | {float(peer_dims[dimension]):.1f} |")
     lines.append("")
     lines.append("## 五、亮点与不足")
+    lines.append("")
+    lines.append(f"- {_feedback_generation_text(report)}")
     lines.append("")
     lines.append("### 亮点")
     for item in report.highlights:
@@ -358,6 +378,7 @@ def render_pdf(report: ReportOut) -> bytes:
         story.append(peer_table)
 
     story.append(_p("五、亮点与不足", heading_style))
+    story.append(_p(_feedback_generation_text(report), small_style))
     highlight_text = "亮点：\n" + "\n".join(f"· {item}" for item in report.highlights)
     weakness_text = "不足：\n" + "\n".join(f"· {item}" for item in report.weaknesses)
     story.append(_p(highlight_text, body_style))
