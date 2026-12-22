@@ -9,7 +9,7 @@ class Settings(BaseSettings):
 
     app_name: str = "大学生模拟面试智能评估与闭环反馈系统"
     app_env: str = "development"
-    app_version: str = "0.5.0"
+    app_version: str = "0.6.0"
     cors_origins: str = "http://localhost:3000"
     database_url: str = (
         "postgresql+asyncpg://postgres:mock_interview_dev_password@localhost:5433/mock_interview"

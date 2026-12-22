@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
 
 import { SiteHeader } from "@/components/SiteHeader";
@@ -40,6 +40,7 @@ function formatPercent(value: number | null | undefined): string {
 
 export default function InterviewSessionPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const sessionId = Number(params.id);
   const [token, setToken] = useState<string | null>(null);
   const [checkedAuth, setCheckedAuth] = useState(false);
@@ -47,6 +48,8 @@ export default function InterviewSessionPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [evaluating, setEvaluating] = useState(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
   const [answer, setAnswer] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [lastDecision, setLastDecision] = useState<DecisionInfo | null>(null);
@@ -597,23 +600,47 @@ export default function InterviewSessionPage() {
 
   const degradedEvents = session.degraded_events ?? [];
 
+  async function handleEvaluate() {
+    if (!token || evaluating) {
+      return;
+    }
+    setEvaluating(true);
+    setEvalError(null);
+    try {
+      await api.evaluateSession(token, sessionId);
+      router.push(`/interview/${sessionId}/report`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearStoredToken();
+        setToken(null);
+      } else {
+        setEvalError(err instanceof ApiError ? err.message : "生成评估报告失败");
+      }
+    } finally {
+      setEvaluating(false);
+    }
+  }
+
   if (session.status !== "in_progress" && session.status !== "created") {
+    const evaluated = session.status === "evaluated";
     return shell(
       <>
         <section className="mt-10 rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/95 p-8 shadow-paper sm:p-10">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="text-[11px] font-semibold tracking-[0.2em] text-[#a24c2f]">
-                INTERVIEW COMPLETED
+                {evaluated ? "INTERVIEW EVALUATED" : "INTERVIEW COMPLETED"}
               </p>
-              <h1 className="mt-3 font-display text-4xl text-[#17231e]">本场面试已完成。</h1>
+              <h1 className="mt-3 font-display text-4xl text-[#17231e]">
+                {evaluated ? "本场面试已生成评估报告。" : "本场面试已完成。"}
+              </h1>
               <p className="mt-3 text-sm leading-7 text-[#637068]">
                 {session.position_name} · {DIFFICULTY_LABEL[session.difficulty] ?? session.difficulty}{" "}
                 难度 · {session.interviewer_style}风格
               </p>
             </div>
             <span className="rounded-full bg-[#dce8de] px-3 py-1 text-[11px] font-medium text-[#23604d]">
-              已完成
+              {evaluated ? "已评估" : "已完成"}
             </span>
           </div>
 
@@ -633,13 +660,37 @@ export default function InterviewSessionPage() {
           </div>
 
           <p className="mt-6 rounded-xl border border-[#173f33]/10 bg-[#f7f3ea] px-4 py-3 text-sm leading-7 text-[#637068]">
-            逐题评分、评分依据与综合报告将在阶段 5 生成；当前可先查看完整问答回放，复盘每道题与追问的回答。
+            {evaluated
+              ? "评分引擎已逐题逐维完成评分：内容 4 维（技术正确性、知识深度、逻辑严谨性、岗位匹配度）；语音作答另含表达 3 维（语速、清晰度、自信度）；文字作答的表达维标注「无语音数据」。每个分数均附带评分依据并引用回答原句，可查看雷达图、同岗位均值并导出 Markdown / PDF 报告。"
+              : "点击「生成评估报告」，评分引擎将逐题逐维评分并给出评分依据（引用回答原句）；文字作答的表达 3 维标注「无语音数据」，不编造分数。生成后可查看雷达图、同岗位均值并导出报告。"}
           </p>
+          {evalError && (
+            <p role="alert" className="mt-3 text-sm text-[#8f3523]">
+              {evalError}
+            </p>
+          )}
 
           <div className="mt-7 flex flex-wrap gap-3">
+            {evaluated ? (
+              <Link
+                href={`/interview/${session.id}/report`}
+                className="rounded-sm bg-[#173f33] px-6 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
+              >
+                查看评估报告
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={handleEvaluate}
+                disabled={evaluating}
+                className="rounded-sm bg-[#173f33] px-6 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443] disabled:opacity-60"
+              >
+                {evaluating ? "评分引擎正在逐题评估…" : "生成评估报告"}
+              </button>
+            )}
             <Link
               href={`/interview/${session.id}/replay`}
-              className="rounded-sm bg-[#173f33] px-6 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
+              className="rounded-sm border border-[#173f33]/20 px-6 py-3 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/40"
             >
               查看本场回放
             </Link>

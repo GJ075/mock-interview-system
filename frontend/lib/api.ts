@@ -245,6 +245,85 @@ export type ReplayResponse = {
   degraded_events: DegradedEvent[];
 };
 
+export type EvaluationRecord = {
+  id: number;
+  turn_id: number;
+  dimension: string;
+  score: number;
+  evidence: string;
+  retrieved_chunk_ids: number[];
+  model_name: string;
+  prompt_version: string;
+  temperature: number;
+};
+
+export type TurnEvaluation = {
+  turn_id: number;
+  turn_index: number;
+  question_index: number;
+  is_followup: boolean;
+  question_text: string;
+  answer_text: string;
+  duration_sec: number | null;
+  is_timeout: boolean;
+  has_audio: boolean;
+  speech_features: SpeechFeatures | null;
+  content_score: number;
+  expression_score: number | null;
+  evaluations: EvaluationRecord[];
+};
+
+export type PeerAvgSnapshot = {
+  sample_size?: number;
+  total_score?: number | null;
+  content_score?: number | null;
+  expression_score?: number | null;
+  dimensions?: Record<string, number>;
+};
+
+export type ReportDimensionScores = {
+  content?: Record<string, number>;
+  expression?: Record<string, number>;
+  content_score?: number;
+  expression_score?: number | null;
+  total_score?: number;
+  grade?: string;
+  weights?: Record<string, number>;
+  expression_available?: boolean;
+  expression_note?: string;
+  scored_turns?: number;
+  voice_turns?: number;
+  followup_turns?: number;
+  scoring?: {
+    content_models?: string[];
+    llm_fallback_used?: boolean;
+    content_prompt_version?: string;
+    rag_available?: boolean;
+  };
+};
+
+export type ReportResponse = {
+  id: number;
+  session_id: number;
+  position_id: number;
+  position_name: string;
+  position_code: string;
+  mode: string;
+  difficulty: string;
+  interviewer_style: string;
+  total_score: number;
+  grade: string;
+  dimension_scores: ReportDimensionScores;
+  highlights: string[];
+  weaknesses: string[];
+  suggestions: string[];
+  peer_avg_snapshot: PeerAvgSnapshot;
+  created_at: string;
+  evaluated_at: string | null;
+  turns: TurnEvaluation[];
+  degraded_events: DegradedEvent[];
+};
+
 export type TeacherClassSummary = {
   class_name: string;
   student_count: number;
@@ -514,5 +593,47 @@ export const api = {
   },
   sessionReplay(token: string, sessionId: number) {
     return request<ReplayResponse>(`/api/v1/sessions/${sessionId}/replay`, {}, token);
+  },
+  evaluateSession(token: string, sessionId: number) {
+    return request<ReportResponse>(
+      `/api/v1/sessions/${sessionId}/evaluate`,
+      { method: "POST" },
+      token,
+    );
+  },
+  sessionReport(token: string, sessionId: number) {
+    return request<ReportResponse>(`/api/v1/sessions/${sessionId}/report`, {}, token);
+  },
+  async reportExport(
+    token: string,
+    sessionId: number,
+    format: "markdown" | "pdf",
+  ): Promise<{ blob: Blob; filename: string }> {
+    let response: Response;
+    try {
+      response = await fetch(
+        `${API_BASE_URL}/api/v1/sessions/${sessionId}/report/export?format=${format}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+    } catch {
+      throw new ApiError(0, "NETWORK_ERROR", "无法连接后端服务，请确认服务已启动");
+    }
+    if (!response.ok) {
+      let code = "EXPORT_FAILED";
+      let message = `导出失败（HTTP ${response.status}）`;
+      try {
+        const payload = (await response.json()) as ErrorPayload;
+        code = payload.code ?? code;
+        message = payload.message ?? message;
+      } catch {
+        // keep default error
+      }
+      throw new ApiError(response.status, code, message);
+    }
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(disposition);
+    const filename =
+      match?.[1] ?? `report-${sessionId}.${format === "pdf" ? "pdf" : "md"}`;
+    return { blob: await response.blob(), filename };
   },
 };

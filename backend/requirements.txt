@@ -12,3 +12,4 @@ pgvector==0.4.2
 cryptography==51.0.1
 python-multipart==0.0.37
 faster-whisper==1.2.1
+reportlab==5.1.3

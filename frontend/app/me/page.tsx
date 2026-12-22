@@ -552,7 +552,9 @@ export default function MePage() {
                       ? "进行中"
                       : session.status === "completed"
                         ? "已完成"
-                        : session.status;
+                        : session.status === "evaluated"
+                          ? "已评估"
+                          : session.status;
                   return (
                     <article
                       key={session.id}
@@ -582,11 +584,17 @@ export default function MePage() {
                           href={
                             resumable
                               ? `/interview/${session.id}`
-                              : `/interview/${session.id}/replay`
+                              : session.status === "evaluated"
+                                ? `/interview/${session.id}/report`
+                                : `/interview/${session.id}/replay`
                           }
                           className="text-xs font-medium text-[#23604d] hover:underline"
                         >
-                          {resumable ? "继续面试 →" : "查看回放 →"}
+                          {resumable
+                            ? "继续面试 →"
+                            : session.status === "evaluated"
+                              ? "查看评估报告 →"
+                              : "查看回放 / 生成评估 →"}
                         </Link>
                       </div>
                     </article>
@@ -597,7 +605,7 @@ export default function MePage() {
           </section>
 
           <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-[#173f33]/10 pt-5 text-xs text-[#78847c]">
-            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 4 语音链路</span>
+            <span>大学生模拟面试智能评估与闭环反馈系统 · 阶段 5 评分引擎与报告</span>
             <span className="font-mono">FastAPI · JWT · PostgreSQL 16</span>
           </footer>
         </main>

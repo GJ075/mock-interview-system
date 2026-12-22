@@ -99,7 +99,7 @@ export default async function HomePage() {
     {
       label: "DATA",
       title: "PostgreSQL 16",
-      detail: "题库与加密音频卷已接入，支持语音作答",
+      detail: "题库、加密音频与评估报告已接入",
       state: "已接入",
       live: true,
     },
@@ -126,19 +126,19 @@ export default async function HomePage() {
             <div>
               <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
                 <span className="h-px w-9 bg-[#a24c2f]" />
-                2026 届毕业设计 · 阶段 4
+                2026 届毕业设计 · 阶段 5
               </div>
 
               <h1 className="mt-6 font-display text-5xl leading-[1.14] tracking-tight text-[#17231e] sm:text-6xl lg:text-7xl">
-                语音与文字面试
+                逐题评分与报告
                 <br />
                 <span className="text-[#2d6a55]">已就绪。</span>
               </h1>
 
               <p className="mt-7 max-w-xl text-[15px] leading-8 text-[#526158]">
-                系统现已支持两岗位的文字与语音模拟面试：录音前明确授权，上传后由 ASR 转写并支持修正，
-                同步计算语速、停顿、静默率、填充词比例与置信度等特征；音频加密存储且仅本人可回放，ASR
-                不可用时自动切换文字作答。智能评估与闭环反馈将在后续阶段接入。
+                系统现已完成评分引擎与评估报告：按内容 4 维（技术正确性、知识深度、逻辑严谨性、岗位匹配度）与表达
+                3 维（语速、清晰度、自信度）逐题单维独立评分，每个分数都给出评分依据并引用回答原句；权重归一计算总分与等级，
+                提供能力雷达图、同岗位均值对比，并支持导出 Markdown / PDF 报告。闭环反馈将在后续阶段接入。
               </p>
 
               <div className="mt-9 flex flex-wrap items-center gap-3">
@@ -201,7 +201,7 @@ export default async function HomePage() {
                 <div className="flex items-baseline justify-between gap-4">
                   <dt className="text-sm text-[#5d6b63]">API 版本</dt>
                   <dd className="font-mono text-sm text-[#223c31]">
-                    {health.payload?.version ?? "0.5.0"}
+                    {health.payload?.version ?? "0.6.0"}
                   </dd>
                 </div>
                 <div className="flex items-baseline justify-between gap-4">
@@ -214,10 +214,17 @@ export default async function HomePage() {
 
               <div className="mt-6 border-t border-[#173f33]/10 pt-5">
                 <p className="text-[11px] font-semibold tracking-[0.18em] text-[#7b877f]">
-                  阶段 4 交付
+                  阶段 5 交付
                 </p>
                 <ul className="mt-3 space-y-2.5 text-sm text-[#3d5147]">
-                  {["录音授权弹窗与 consent 记录", "浏览器录音上传与 Fernet 加密存储", "faster-whisper 中文转写与置信度", "转写修正确认与刷新恢复", "语速/停顿/静默率/填充词等特征", "ASR 关停自动切换文字作答"].map(
+                  {[
+                    "内容 4 维 + 表达 3 维逐题单维评分",
+                    "岗位权重归一与总分等级（优/良/合格/待提升）",
+                    "逐分依据引用回答原句与检索片段编号",
+                    "文字作答表达维标注「无语音数据」",
+                    "能力雷达图与同岗位均值快照",
+                    "评估报告导出 Markdown / PDF",
+                  ].map(
                     (item) => (
                       <li key={item} className="flex items-center gap-2.5">
                         <span className="grid h-4 w-4 place-items-center rounded-full bg-[#dce8de] text-[9px] font-bold text-[#23604d]">
@@ -300,7 +307,7 @@ export default async function HomePage() {
                 六模块实施路线
               </h2>
               <p className="mt-3 text-sm leading-7 text-[#637068]">
-                用户与账号、岗位题库、模拟面试（文字/语音）已在阶段 1–4 交付；其余模块仅作为后续阶段范围说明，每阶段验收通过后再进入下一阶段。
+                用户与账号、岗位题库、模拟面试（文字/语音）、智能评估与报告已在阶段 1–5 交付；其余模块仅作为后续阶段范围说明，每阶段验收通过后再进入下一阶段。
               </p>
             </div>
 
@@ -340,7 +347,7 @@ export default async function HomePage() {
 
         <footer className="border-t border-[#173f33]/10 bg-[#ede8dc]/60">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-6 py-6 text-xs text-[#78847c] sm:flex-row sm:items-center sm:justify-between lg:px-10">
-            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 4 语音链路</p>
+            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 5 评分引擎与报告</p>
             <p className="font-mono">Next.js 15 · FastAPI · PostgreSQL 16 / pgvector</p>
           </div>
         </footer>

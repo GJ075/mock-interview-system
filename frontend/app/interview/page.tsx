@@ -55,6 +55,9 @@ function statusMeta(status: string): { label: string; className: string } {
   if (status === "completed") {
     return { label: "已完成", className: "bg-[#e4e6f2] text-[#3e4a78]" };
   }
+  if (status === "evaluated") {
+    return { label: "已评估", className: "bg-[#dce8de] text-[#23604d]" };
+  }
   return { label: status, className: "bg-[#f4ddd5] text-[#95402e]" };
 }
 
@@ -448,11 +451,17 @@ export default function InterviewSetupPage() {
                               href={
                                 resumable
                                   ? `/interview/${session.id}`
-                                  : `/interview/${session.id}/replay`
+                                  : session.status === "evaluated"
+                                    ? `/interview/${session.id}/report`
+                                    : `/interview/${session.id}/replay`
                               }
                               className="mt-3 inline-flex text-xs font-medium text-[#23604d] hover:underline"
                             >
-                              {resumable ? "继续作答 / 断点恢复 →" : "查看回放 →"}
+                              {resumable
+                                ? "继续作答 / 断点恢复 →"
+                                : session.status === "evaluated"
+                                  ? "查看评估报告 →"
+                                  : "查看回放 / 生成评估 →"}
                             </Link>
                           </article>
                         );
@@ -468,7 +477,8 @@ export default function InterviewSetupPage() {
                     <li>· 每题最多 2 次追问；刷新页面会恢复到当前待答题。</li>
                     <li>· 超时会记录标记，提交后会继续进入下一题或结束。</li>
                     <li>· 语音作答需先授权录音；音频加密存储，仅本人可回放。</li>
-                    <li>· 评分、报告与复测将在阶段 5–6 接入。</li>
+                    <li>· 面试完成后可生成评估报告：逐题逐维评分、证据引用原句、雷达图、同岗位均值与 Markdown/PDF 导出。</li>
+                    <li>· 文字作答的表达 3 维标注「无语音数据」，不编造分数；闭环反馈与复测将在阶段 6 接入。</li>
                   </ul>
                 </section>
               </aside>

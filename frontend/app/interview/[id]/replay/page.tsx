@@ -306,11 +306,18 @@ export default function InterviewReplayPage() {
       </section>
 
       <section className="mt-6 space-y-4">
-        <div className="flex items-end justify-between gap-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <h2 className="font-display text-2xl text-[#17231e]">问答流水</h2>
-          <span className="text-xs text-[#78847c]">
-            逐题评分与综合报告将在阶段 5 生成
-          </span>
+          {completed ? (
+            <Link
+              href={`/interview/${replay.session_id}/report`}
+              className="rounded-sm bg-[#173f33] px-4 py-2 text-xs font-medium text-[#f8f5ee] transition hover:bg-[#215443]"
+            >
+              {replay.status === "evaluated" ? "查看评估报告" : "生成评估报告"}
+            </Link>
+          ) : (
+            <span className="text-xs text-[#78847c]">完成本场面试后可生成评估报告</span>
+          )}
         </div>
 
         {replay.turns.length === 0 ? (
@@ -412,7 +419,7 @@ export default function InterviewReplayPage() {
                       turnId={turn.id}
                     />
                     <p className="mt-2 text-[11px] leading-5 text-[#87938b]">
-                      表达 3 维分数将由阶段 5 评分引擎根据以上特征计算；当前仅展示可核查的原始特征值。
+                      表达 3 维（语速、清晰度、自信度）由评分引擎根据以上原始特征按固定规则映射，逐维评分与依据见评估报告。
                     </p>
                   </div>
                 )}

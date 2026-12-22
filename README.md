@@ -2,7 +2,7 @@
 
 面向 Java 后端与 Web 前端两个岗位，提供“模拟面试 — 智能评估 — 闭环反馈”的岗位配置驱动 Web 系统。
 
-> 当前进度：**阶段 4 语音链路**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试（录音授权、加密上传、ASR 转写与修正、表达特征提取、追问决策、断点续面、回放）；评分报告、闭环反馈与管理后台将在阶段 5–8 依次实施。
+> 当前进度：**阶段 5 评分引擎与报告**。已实现账号与 RBAC、两岗位岗位题库与 BGE-M3 知识库、文字/语音模拟面试、逐题逐维评分引擎（内容 4 维 + 表达 3 维）、能力雷达图、同岗位均值与 Markdown/PDF 报告导出；闭环反馈与管理后台将在阶段 6–8 依次实施。
 
 ## 技术栈
 
@@ -16,6 +16,7 @@
 | LLM 面试官 | DeepSeek（OpenAI 兼容）；未配置 Key 或调用失败时显式降级为模板话术 + 规则追问 |
 | 语音识别 | 优先 OpenAI 兼容 ASR API；本地回退 faster-whisper small（CPU int8）；ASR 关闭/异常时自动切文字 |
 | 音频 | ffmpeg 解码 + 16k PCM 特征分析；Fernet 加密私有卷存储，鉴权后回放 |
+| 评分与报告 | 内容 4 维（LLM 低温度 `0.1` 单维评分，未配置时显式规则降级）+ 表达 3 维（语音原始特征规则映射）；reportlab PDF 与 Markdown 导出 |
 | 部署 | Docker Compose（db + api + web） |
 
 ## 快速开始
@@ -36,6 +37,7 @@ docker compose exec api python -m app.scripts.seed_catalog
 - `.env.example` 默认 `EMBEDDING_MODE=hash`（无外部模型即可运行，数据库会标注 `dev-hash-1024`）；使用真实 BGE-M3 请按下方“Embedding 配置”修改本地 `.env` 后重新执行 `seed_catalog`。
 - `.env.example` 默认 `ASR_MODE=disabled`（语音上传自动切文字兜底）；使用本地 ASR 请设 `ASR_MODE=whisper_local`，首次识别会将 faster-whisper small（约 464MB）下载到 `asr_models` 卷；也可设 `ASR_MODE=openai` 并配置 `ASR_BASE_URL` / `ASR_API_KEY`。
 - 音频加密密钥 `AUDIO_ENCRYPTION_KEY` 仅放本地 `.env`（Fernet key，可由 `base64.urlsafe_b64encode(secrets.token_bytes(32))` 生成）；缺失或为占位符时从 `JWT_SECRET` 派生本地密钥。
+- 构建镜像默认使用国内可访问的软件源（后端 `PIP_INDEX_URL` 默认 `https://mirrors.aliyun.com/pypi/simple/`；前端 `NPM_REGISTRY` 默认 `https://registry.npmjs.org/`，`NODE_IMAGE` 默认 `node:22-alpine`）。如所在网络无法访问 Docker Hub，可在本地 `.env` 设置 `NODE_IMAGE` 指向本地已有的 node:22-alpine 镜像，或设置 `NPM_REGISTRY` 为可达的 npm 镜像（例：`https://mirrors.cloud.tencent.com/npm/`）。这些仅影响构建，不影响运行时代码。
 
 等待容器健康检查通过后访问：
 
@@ -107,7 +109,7 @@ docker compose down
 - 个人中心：`GET /api/v1/me/sessions` 查询真实面试记录
 - 前端：`/interview` 面试配置与最近场次、`/interview/{id}` 答题/计时/降级提示/断点恢复、`/interview/{id}/replay` 文字回放
 
-## 当前阶段（阶段 4）交付范围
+## 已完成模块（阶段 4）
 
 - 数据库迁移 `0004_voice`：`interview_turns.status` 增加 `transcribed`（待确认转写），新增 `audio_mime_type`
 - 语音作答流程（仅 `mode=voice` 的场次）：
@@ -122,7 +124,34 @@ docker compose down
 - ASR 降级：`ASR_MODE=disabled` 或识别/调用异常时，返回 `status=text_fallback`、`degraded=true`、`fallback_mode=text`，会话记录 `asr_unavailable` 事件，音频不落盘，前端自动切换为文字输入并明示降级
 - 前端：面试配置新增文字/语音模式选择；语音答题页包含授权弹窗、录音计时、上传转写、特征展示、文本修正确认、录音播放；回放页展示原始转写、特征值与加密音频播放器
 
-本阶段**不包含**：表达 3 维评分映射、内容评分与报告、闭环反馈、音频删除接口与管理后台页面。删除接口与降级全链路按计划在阶段 5–7 完成。
+本阶段**不包含**：表达 3 维评分映射、内容评分与报告、闭环反馈、音频删除接口与管理后台页面。上述评分与报告已在阶段 5 交付，闭环反馈与删除/管理按计划在阶段 6–7 完成。
+
+## 当前阶段（阶段 5）交付范围
+
+- 数据库迁移 `0005_evaluation`：新增 `evaluations`（逐题逐维得分、评分依据 `evidence`、检索片段 ID、模型/提示词版本/温度，`(turn_id, dimension)` 唯一）与 `reports`（总分、等级、维度分数 JSON、亮点/不足/建议、同岗位均值快照，`session_id` 唯一）
+- 评分维度与权重完全沿用设计书口径，命名不变：
+  - 内容 4 维：技术正确性 25%、知识深度 20%、逻辑严谨性 15%、岗位匹配度 10%
+  - 表达 3 维：语速 10%、清晰度 10%、自信度 10%
+  - 语音场次按岗位能力模型 7 维权重归一（内容 70% / 表达 30%）；文字场次仅内容 4 维归一为 100%，表达 3 维在报告、导出与页面均标注「无语音数据」，不编造分数
+- 评分引擎（`backend/app/services/scoring_engine.py`）：
+  - 每次只评一道题的一个维度；所有分数限定 0–100，保留一位小数
+  - 内容维度：配置 `DEEPSEEK_API_KEY` 时使用 DeepSeek 低温度（`DEEPSEEK_TEMPERATURE=0.1`）JSON 评分，提示词附维度定义、关键行为指标、岗位 1/3/5 档 BARS 锚点、参考要点与 BGE-M3 检索片段；要求 `evidence` 引用回答原句，校验不通过或调用失败重试 1 次后降级
+  - 未配置 Key 或调用失败时显式降级为规则评分（`rule-fallback-v1` / `rule-content-v1` / `temperature=0.0`），依据参考要点覆盖率、有效字数、结构/深度/岗位信号词计算，并在会话 `degraded_events` 写入 `scoring_llm` 事件；不伪装为 LLM 输出
+  - 每个分数必带 `evidence`：引用回答原句 + 命中/未覆盖参考要点 + 检索片段编号（规则降级时附规则评分说明）
+  - 表达维度由语音原始特征按固定规则映射（`rule-expression-v1` / `expr-map-v1`）：语速参考区间 120–220 字/分钟；清晰度由 ASR 置信度（65%）与低填充词比例（35%）组成；自信度按停顿、静默率与语速偏离扣分，并明确声明“自信度为行为指标推断，非心理测量”；证据同时列出原始特征值
+  - 等级规则：总分 ≥85 优秀、70–84 良好、55–69 合格、<55 待提升
+  - 评估记录写入 `audit_logs`（`session_evaluate`，含总分、等级、轮次、评估条数、模型与样本数）
+- 报告与同岗位均值：
+  - `POST /api/v1/sessions/{id}/evaluate`：仅本人可调用（教师 403、非本人 403、未登录 401）；未完成返回 409 `SESSION_NOT_COMPLETED`；无有效回答返回 400 `NO_ANSWERS`；重复调用幂等返回已有报告
+  - `GET /api/v1/sessions/{id}/report`：返回总分/等级、内容与表达维度分数、权重与归一后权重、亮点/不足/建议、同岗位均值快照、逐轮逐维评分与证据、降级事件；未生成返回 404 `REPORT_NOT_FOUND`
+  - 同岗位均值：评估时对同岗位其他已生成报告的场次取平均（样本数、总分、内容、表达、各维度），无样本时明确显示样本数 0
+  - `GET /api/v1/sessions/{id}/report/export?format=markdown|pdf`：导出 Markdown（UTF-8）或 PDF（reportlab，中文字体 `STSong-Light`，A4 多页、含页脚页码），返回 `Content-Disposition: attachment` 文件名 `report-{id}.md/.pdf`
+- 前端：
+  - `/interview/{id}` 完成页新增「生成评估报告」按钮，生成后跳转报告页；已评估场次显示「查看评估报告」
+  - `/interview/{id}/report` 报告页：总分与等级、内容/表达得分（文字场次显示「无语音数据」）、自绘 SVG 能力雷达图（语音 7 维 / 文字 4 维，支持同岗位均值叠加）、同岗位均值对比、维度得分与权重（含归一后权重）、亮点/不足/建议、降级说明、逐题评分与依据卡片（原句引用、模型/提示词版本/温度、检索片段编号、语音原始特征）、导出 Markdown/PDF 按钮
+  - `/interview`、`/me`、回放页与首页同步支持「已评估」状态、报告入口与阶段 5 文案
+
+本阶段**不包含**：闭环反馈（短板诊断、资源推荐、周计划、成长曲线、复测）与管理后台页面，将在阶段 6–7 实现。
 
 ## 核心接口
 
@@ -139,6 +168,14 @@ docker compose down
 | POST | `/api/v1/sessions/{id}/finish` | 主动结束面试（幂等） |
 | GET | `/api/v1/sessions/{id}/replay` | 回放（文字问答、语音转写、特征值、音频标记、决策依据） |
 | GET | `/api/v1/me/sessions` | 本人面试列表 |
+
+### 评分与报告（阶段 5，登录后访问且仅本人）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/v1/sessions/{id}/evaluate` | 触发逐题逐维评分并生成报告（仅 `completed` 状态；幂等；未完成 409 `SESSION_NOT_COMPLETED`；无有效回答 400 `NO_ANSWERS`；教师/非本人 403） |
+| GET | `/api/v1/sessions/{id}/report` | 获取评估报告：总分/等级、7 维或 4 维分数、权重、同岗位均值快照、逐轮逐维评分与依据、降级事件；未生成 404 `REPORT_NOT_FOUND` |
+| GET | `/api/v1/sessions/{id}/report/export` | 导出报告：`format=markdown`（默认）或 `format=pdf`，返回附件 `report-{id}.md/.pdf`；其它格式 400 `UNSUPPORTED_EXPORT_FORMAT` |
 
 ### 岗位与知识库（阶段 2，登录后访问）
 
@@ -222,12 +259,35 @@ docker compose exec db psql -U postgres -d mock_interview -c "SELECT session_id,
 docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, count(*) FROM audit_logs GROUP BY action ORDER BY action;"
 ```
 
+评估与导出示例（先完成一场面试，`SESSION_ID` 替换为实际场次编号，例如 1）：
+
+```bash
+curl -sS -X POST http://localhost:8100/api/v1/sessions/1/evaluate \
+  -H "Authorization: Bearer $TOKEN"
+curl -sS http://localhost:8100/api/v1/sessions/1/report \
+  -H "Authorization: Bearer $TOKEN"
+curl -sS -OJ "http://localhost:8100/api/v1/sessions/1/report/export?format=pdf" \
+  -H "Authorization: Bearer $TOKEN"
+curl -sS -OJ "http://localhost:8100/api/v1/sessions/1/report/export?format=markdown" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+验证 SQL（逐维评估条数、报告、审计与同岗位均值快照示例）：
+
+```bash
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT dimension, count(*), count(*) FILTER (WHERE evidence LIKE '%回答原句%') AS with_quote FROM evaluations GROUP BY dimension ORDER BY dimension;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT session_id, total_score, grade, peer_avg_snapshot->>'sample_size' AS peer_samples FROM reports ORDER BY session_id;"
+docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, count(*) FROM audit_logs WHERE action='session_evaluate' GROUP BY action;"
+```
+
 ## LLM 与降级模式
 
 - 配置 `DEEPSEEK_API_KEY`（真实 Key 只放本地 `.env`）后，开场/过渡语与追问决策调用 DeepSeek OpenAI 兼容接口，要求返回严格 JSON；
 - 未配置 Key（占位符或空）或请求失败时，自动使用模板开场/过渡语和基于参考要点覆盖率的规则追问，并在会话 `degraded_events`、回放页与前端答题页明确提示“当前处于降级模式”；
 - 追问判定规则：参考要点覆盖率 < 60% 或回答出现可深挖关键词 → 追问；单题最多 2 次；RAG 检索片段随判定结果写入 `audit_logs.retrieved_chunk_ids`；
 - 阶段 3 验收环境未提供真实 DeepSeek Key，因此完整流程以规则降级模式验证；LLM 调用代码路径已按 OpenAI 兼容协议实现，后续配置 Key 即可启用。
+- 阶段 5 内容评分复用同一 DeepSeek 客户端（`temperature=0.1`、`prompt_version=content-score-v1`），一次只评一个维度，要求返回 `{score, evidence, hit_points, miss_points}` 且 `evidence` 必须引用回答原句；校验失败或请求失败重试 1 次后降级为规则评分（`rule-fallback-v1` / `rule-content-v1` / `temperature=0.0`），并记录 `scoring_llm` 降级事件；RAG 检索失败时记录 `scoring_rag` 事件并仅依据回答与参考要点评分
+- 阶段 5 验收环境同样未配置真实 DeepSeek Key，评分报告以规则降级路径完整验证；表达 3 维始终由语音原始特征规则映射（`rule-expression-v1` / `expr-map-v1`），不依赖 LLM
 
 ## Embedding 配置
 
@@ -252,7 +312,8 @@ mock-interview-system/
 │   │       ├── 0001_create_users.py
 │   │       ├── 0002_catalog_knowledge.py
 │   │       ├── 0003_interview.py     # 会话、问答流水、审计日志
-│   │       └── 0004_voice.py         # 语音转写状态与音频 MIME 类型
+│   │       ├── 0004_voice.py         # 语音转写状态与音频 MIME 类型
+│   │       └── 0005_evaluation.py    # 逐维评估记录与报告
 │   ├── app/
 │   │   ├── main.py
 │   │   ├── api/
@@ -260,6 +321,7 @@ mock-interview-system/
 │   │   │   ├── admin_content.py      # 题库/导入/资源/知识导入
 │   │   │   ├── auth.py
 │   │   │   ├── deps.py
+│   │   │   ├── evaluation.py         # 触发评估、报告查询、Markdown/PDF 导出
 │   │   │   ├── health.py
 │   │   │   ├── knowledge.py          # 知识检索
 │   │   │   ├── me.py
@@ -277,6 +339,7 @@ mock-interview-system/
 │   │   │   ├── auth.py
 │   │   │   ├── catalog.py
 │   │   │   ├── common.py
+│   │   │   ├── evaluation.py         # 逐题评分与报告响应模型
 │   │   │   └── interview.py          # 会话/作答/决策/回放模型
 │   │   ├── seed_data/
 │   │   │   ├── java_catalog.py / java_questions.py / java_knowledge.py
@@ -293,7 +356,10 @@ mock-interview-system/
 │   │   │   ├── asr.py                # faster-whisper / OpenAI 兼容 ASR
 │   │   │   ├── audio_processing.py   # ffmpeg 解码为 16k PCM
 │   │   │   ├── audio_storage.py      # Fernet 加密私有音频存储
-│   │   │   └── speech_features.py    # 语速/停顿/静默率/填充词特征
+│   │   │   ├── speech_features.py    # 语速/停顿/静默率/填充词特征
+│   │   │   ├── scoring_engine.py     # 内容 4 维 LLM/规则评分与表达 3 维映射
+│   │   │   ├── evaluation.py         # 逐题评估编排、权重归一、同岗位均值与反馈
+│   │   │   └── report_export.py      # Markdown 与 reportlab PDF 报告导出
 │   │   └── scripts/
 │   │       ├── seed_users.py
 │   │       └── seed_catalog.py
@@ -313,8 +379,9 @@ mock-interview-system/
 │   │   ├── interview/
 │   │   │   ├── page.tsx              # 面试配置与最近场次
 │   │   │   └── [id]/
-│   │   │       ├── page.tsx          # 答题、计时、追问、断点续面
-│   │   │       └── replay/page.tsx   # 文字回放
+│   │   │       ├── page.tsx          # 答题、计时、追问、断点续面、生成评估
+│   │   │       ├── replay/page.tsx   # 问答回放与语音特征
+│   │   │       └── report/page.tsx   # 评估报告、雷达图、同岗位均值与导出
 │   │   ├── page.tsx
 │   │   ├── layout.tsx
 │   │   ├── globals.css
@@ -377,6 +444,8 @@ mock-interview-system/
 | `AUDIO_STORAGE_DIR` | `/data/audio` | 加密音频私有目录（Compose 卷 `audio_data`） |
 | `AUDIO_ENCRYPTION_KEY` | 占位符 | Fernet 密钥；占位符/空时从 `JWT_SECRET` 派生本地密钥 |
 | `AUDIO_MAX_BYTES` | `20971520` | 单次录音上传上限（20MB） |
+| `PIP_INDEX_URL` | `https://mirrors.aliyun.com/pypi/simple/` | 后端镜像构建时的 pip 源（仅构建阶段） |
+| `NODE_IMAGE` / `NPM_REGISTRY` | `node:22-alpine` / `https://registry.npmjs.org/` | 前端镜像构建基础镜像与 npm 源（仅构建阶段，可选） |
 
 所有密钥只放在本地 `.env`，仓库只保留 `.env.example`。
 
@@ -416,4 +485,6 @@ npm run dev
 - 面试决策与原因写入 `audit_logs`，包含覆盖率、要点命中/缺失、来源与检索片段 ID，不记录明文密码
 - 录音前必须明确授权（`consent_audio=true` 才处理）；音频使用 Fernet（AES）加密存放于私有卷，不在静态目录暴露；回放只允许本人鉴权访问，教师与其他账号返回 403
 - ASR 关闭或异常时不保存音频，自动切换文字作答并在会话/前端明确提示
+- 评估报告、逐题评分与导出接口仅创建本场面试的学生本人可访问；教师访问返回 403，管理员/其他学生因非本人返回 403，未登录返回 401
+- 文字作答场次的表达 3 维明确标注「无语音数据」，不以默认分或编造分填充；规则降级评分在会话、报告与导出中明确标注模型名、提示词版本与温度
 - 演示账号密码仅用于本地验收，部署前必须关闭种子并修改
