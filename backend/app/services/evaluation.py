@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import AppError
 from app.db.models import (
     AuditLog,
@@ -19,6 +20,8 @@ from app.db.models import (
 from app.schemas.evaluation import EvaluationOut, ReportOut, TurnEvaluationOut
 from app.schemas.interview import DegradedEventOut
 from app.services.knowledge import search_knowledge
+from app.services.llm import llm_client
+from app.services.llm_log import log_llm_call
 from app.services.scoring_engine import (
     CONTENT_DIMENSIONS,
     CONTENT_PROMPT_VERSION,
@@ -337,6 +340,34 @@ async def evaluate_session(
                 retrieved_chunks=chunks,
                 is_followup=turn.is_followup,
             )
+            if llm_client.is_configured and result.llm_attempts > 0:
+                log_llm_call(
+                    db,
+                    user.id,
+                    purpose="content_scoring",
+                    model_name=(
+                        result.model_name if result.source == "llm" else llm_client.model_name
+                    ),
+                    success=result.source == "llm",
+                    latency_ms=result.llm_latency_ms or 0,
+                    error=result.llm_error,
+                    session_id=session.id,
+                    prompt_version=(
+                        result.prompt_version if result.source == "llm" else CONTENT_PROMPT_VERSION
+                    ),
+                    temperature=(
+                        result.temperature if result.source == "llm" else settings.deepseek_temperature
+                    ),
+                    extra={
+                        "turn_id": turn.id,
+                        "question_index": turn.question_index,
+                        "is_followup": turn.is_followup,
+                        "dimension": dimension,
+                        "attempts": result.llm_attempts,
+                        "score": result.score,
+                        "source": result.source,
+                    },
+                )
             if result.degraded_reason:
                 if result.degraded_reason == "llm_not_configured":
                     _add_degraded(

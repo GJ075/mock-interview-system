@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from dataclasses import dataclass, field
 
 from app.core.config import settings
@@ -131,6 +132,9 @@ class DimensionScoreResult:
     temperature: float = 0.0
     source: str = "rule_fallback"
     degraded_reason: str | None = None
+    llm_attempts: int = 0
+    llm_latency_ms: int | None = None
+    llm_error: str | None = None
 
 
 def clamp_score(value: float) -> float:
@@ -355,7 +359,10 @@ async def score_content_dimension(
             ],
         }
         last_error = "llm_request_failed"
+        attempts = 0
+        started = time.perf_counter()
         for _attempt in range(2):
+            attempts += 1
             try:
                 data = await llm_client.chat_json(
                     system_prompt, json.dumps(user_payload, ensure_ascii=False)
@@ -380,15 +387,23 @@ async def score_content_dimension(
                     temperature=settings.deepseek_temperature,
                     source="llm",
                     degraded_reason=None,
+                    llm_attempts=attempts,
+                    llm_latency_ms=round((time.perf_counter() - started) * 1000),
+                    llm_error=None,
                 )
             except LLMError as exc:
                 last_error = str(exc)
                 continue
         degraded_reason = "llm_request_failed"
+        llm_latency_ms = round((time.perf_counter() - started) * 1000)
+        llm_error = last_error
         if last_error:
             rule_note = f"{rule_note}（模型评分失败并重试 1 次，已降级为规则评分）"
     else:
         degraded_reason = "llm_not_configured"
+        attempts = 0
+        llm_latency_ms = None
+        llm_error = None
 
     return DimensionScoreResult(
         score=rule_score,
@@ -408,6 +423,9 @@ async def score_content_dimension(
         temperature=0.0,
         source="rule_fallback",
         degraded_reason=degraded_reason,
+        llm_attempts=attempts,
+        llm_latency_ms=llm_latency_ms,
+        llm_error=llm_error,
     )
 
 

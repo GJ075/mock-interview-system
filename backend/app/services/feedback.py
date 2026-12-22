@@ -1099,7 +1099,7 @@ async def create_retest(
     )
     db.add(session)
     await db.flush()
-    session.opening_text = await interview_service._generate_opening(session, position)
+    session.opening_text = await interview_service._generate_opening(db, user.id, session, position)
     first_turn = InterviewTurn(
         session_id=session.id,
         question_id=post_plan[0]["question_id"],

@@ -1,6 +1,7 @@
 import json
 import math
 import random
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,6 +51,7 @@ from app.services.followup import (
 )
 from app.services.knowledge import search_knowledge
 from app.services.llm import LLMError, llm_client
+from app.services.llm_log import log_llm_call
 from app.services.speech_features import build_speech_features, recompute_text_features
 
 CATEGORY_ORDER = ("tech", "project", "scenario", "behavior")
@@ -369,7 +371,9 @@ def _opening_fallback(position: Position, session: InterviewSession) -> str:
     )
 
 
-async def _generate_opening(session: InterviewSession, position: Position) -> str:
+async def _generate_opening(
+    db: AsyncSession, user_id: int, session: InterviewSession, position: Position
+) -> str:
     fallback = _opening_fallback(position, session)
     if not llm_client.is_configured:
         _add_degraded(
@@ -379,6 +383,7 @@ async def _generate_opening(session: InterviewSession, position: Position) -> st
             "未配置 DeepSeek API Key，已启用模板话术与规则追问降级。",
         )
         return fallback
+    started = time.perf_counter()
     try:
         text = await llm_client.chat_text(
             f"你是一名{session.interviewer_style}风格的{position.name}面试官，请生成简洁自然的中文开场白。",
@@ -388,8 +393,31 @@ async def _generate_opening(session: InterviewSession, position: Position) -> st
                 "要求：不超过 100 字，说明会进行追问，不要透露题目答案。"
             ),
         )
+        log_llm_call(
+            db,
+            user_id,
+            purpose="opening",
+            model_name=llm_client.model_name,
+            success=True,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            session_id=session.id,
+            prompt_version="opening-v1",
+            temperature=settings.deepseek_temperature,
+        )
         return text.strip()[:500]
-    except LLMError:
+    except LLMError as exc:
+        log_llm_call(
+            db,
+            user_id,
+            purpose="opening",
+            model_name=llm_client.model_name,
+            success=False,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            error=str(exc),
+            session_id=session.id,
+            prompt_version="opening-v1",
+            temperature=settings.deepseek_temperature,
+        )
         _add_degraded(
             session,
             "llm",
@@ -409,7 +437,7 @@ def _transition_fallback(session: InterviewSession) -> str:
 
 
 async def _generate_transition(
-    session: InterviewSession, position: Position, next_item: dict
+    db: AsyncSession, user_id: int, session: InterviewSession, position: Position, next_item: dict
 ) -> str:
     fallback = _transition_fallback(session)
     if not llm_client.is_configured:
@@ -420,6 +448,7 @@ async def _generate_transition(
             "未配置 DeepSeek API Key，已启用模板话术与规则追问降级。",
         )
         return fallback
+    started = time.perf_counter()
     try:
         text = await llm_client.chat_text(
             f"你是一名{session.interviewer_style}风格的{position.name}面试官，请生成一句自然的下一题过渡语。",
@@ -428,8 +457,31 @@ async def _generate_transition(
                 "要求：只输出一句不超过 40 字的中文过渡语，不要重复题目内容。"
             ),
         )
+        log_llm_call(
+            db,
+            user_id,
+            purpose="transition",
+            model_name=llm_client.model_name,
+            success=True,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            session_id=session.id,
+            prompt_version="transition-v1",
+            temperature=settings.deepseek_temperature,
+        )
         return text.strip().strip('"')[:120] or fallback
-    except LLMError:
+    except LLMError as exc:
+        log_llm_call(
+            db,
+            user_id,
+            purpose="transition",
+            model_name=llm_client.model_name,
+            success=False,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            error=str(exc),
+            session_id=session.id,
+            prompt_version="transition-v1",
+            temperature=settings.deepseek_temperature,
+        )
         _add_degraded(
             session,
             "llm",
@@ -473,6 +525,8 @@ def _coerce_coverage(value: object, fallback: int) -> int:
 
 
 async def _llm_followup_decision(
+    db: AsyncSession,
+    user_id: int,
     session: InterviewSession,
     position: Position,
     plan_item: dict,
@@ -513,9 +567,38 @@ async def _llm_followup_decision(
             for chunk in retrieved_chunks
         ],
     }
-    data = await llm_client.chat_json(
-        system_prompt, json.dumps(user_payload, ensure_ascii=False)
-    )
+    started = time.perf_counter()
+    try:
+        data = await llm_client.chat_json(
+            system_prompt, json.dumps(user_payload, ensure_ascii=False)
+        )
+        log_llm_call(
+            db,
+            user_id,
+            purpose="followup_decision",
+            model_name=llm_client.model_name,
+            success=True,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            session_id=session.id,
+            prompt_version="followup-v1",
+            temperature=settings.deepseek_temperature,
+            extra={"turn_id": turn.id, "question_index": turn.question_index},
+        )
+    except LLMError as exc:
+        log_llm_call(
+            db,
+            user_id,
+            purpose="followup_decision",
+            model_name=llm_client.model_name,
+            success=False,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            error=str(exc),
+            session_id=session.id,
+            prompt_version="followup-v1",
+            temperature=settings.deepseek_temperature,
+            extra={"turn_id": turn.id, "question_index": turn.question_index},
+        )
+        raise
 
     coverage = _coerce_coverage(data.get("coverage"), heuristic.coverage)
     hit_points = _coerce_string_list(data.get("hit_points"), heuristic.hit_points)
@@ -550,6 +633,7 @@ async def _llm_followup_decision(
 
 async def _decide_followup(
     db: AsyncSession,
+    user_id: int,
     session: InterviewSession,
     position: Position,
     plan_item: dict,
@@ -598,6 +682,8 @@ async def _decide_followup(
     if llm_client.is_configured:
         try:
             return await _llm_followup_decision(
+                db,
+                user_id,
                 session,
                 position,
                 plan_item,
@@ -726,7 +812,7 @@ async def create_session(
     db.add(session)
     await db.flush()
 
-    session.opening_text = await _generate_opening(session, position)
+    session.opening_text = await _generate_opening(db, user.id, session, position)
     first_turn = InterviewTurn(
         session_id=session.id,
         question_id=plan[0]["question_id"],
@@ -888,6 +974,7 @@ async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut
     followup_allowed = followup_count < MAX_FOLLOWUPS_PER_QUESTION
     core = await _decide_followup(
         db,
+        user.id,
         session,
         position,
         plan_item,
@@ -935,7 +1022,7 @@ async def process_next(db: AsyncSession, session_id: int, user: User) -> NextOut
         return await finish_with(record)
 
     next_item = plan[next_index]
-    transition = await _generate_transition(session, position, next_item)
+    transition = await _generate_transition(db, user.id, session, position, next_item)
     question_text = f"{transition}\n\n{next_item['stem']}" if transition else next_item["stem"]
     record = _build_decision_record("next", last_turn.question_index, followup_count, core)
     last_turn.decision = record

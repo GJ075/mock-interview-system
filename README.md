@@ -443,6 +443,18 @@ docker compose exec db psql -U postgres -d mock_interview -c "SELECT action, cou
 - 加密音频位于 Docker 卷 `audio_data`（容器内 `/data/audio`），不在数据库备份中；需要时由运维单独备份卷并对备份加密。`.env` 与 `backups/` 均已在 `.gitignore` 中，禁止入库。
 - 本人数据删除：`DELETE /api/v1/me/data` 先删除本人关联的加密音频文件，再删除会话（级联问答/评估/报告）、诊断与练习计划；账号资料与审计日志保留，操作写入 `me_data_delete` 审计。个人中心提供同样的确认弹窗入口。
 
+## 真实模式配置步骤（DeepSeek / BGE-M3 / ASR）
+
+1. 准备本地 `.env`（从 `.env.example` 复制；`.env` 已被 `.gitignore` 忽略，禁止提交真实密钥）：
+   - 对话与内容评分：设置 `DEEPSEEK_API_KEY=<真实 DeepSeek Key>`，`DEEPSEEK_BASE_URL=https://api.deepseek.com`，`DEEPSEEK_MODEL=deepseek-chat`，`DEEPSEEK_TEMPERATURE=0.1`（留空或占位符则显式规则降级）。
+   - Embedding：`EMBEDDING_MODE=bge_http`，`EMBEDDING_MODEL=BAAI/bge-m3`，`EMBEDDING_BASE_URL=<BGE-M3 HTTP 服务地址，例如 http://host.docker.internal:8002>`，`EMBEDDING_API_KEY=<内部 token>`，`EMBEDDING_DIM=1024`；无本地服务时可用 `EMBEDDING_MODE=hash` 开发降级（报告与页面会标注“降级：哈希检索”）。
+   - ASR：`ASR_MODE=whisper_local`（`ASR_MODEL=small`，首次下载缓存到 `asr_models` 卷）或 `ASR_MODE=openai` + `ASR_BASE_URL`/`ASR_API_KEY`；`ASR_MODE=disabled` 时语音上传自动切文字兜底。
+   - 若切换了 Embedding provider，重新运行 `docker compose exec api python -m app.scripts.seed_catalog` 以对齐向量模型。
+2. 重启容器：`docker compose up -d --force-recreate api`，确认 `curl -s http://localhost:8100/health` 返回 `version=0.9.0`。
+3. 管理员检查：访问 `/admin` 的“模型配置”或 `GET /api/v1/admin/model-config`，确认 `deepseek.api_key_configured=true`、`runtime.configured=true`、Embedding 与 ASR 模式符合预期（接口不返回密钥明文）。
+4. 运行真实链路：`student@example.com` 新建语音/文字场次完成作答→追问→评估→报告→闭环；`audit_logs` 中 `action=llm_call` 记录每次实际模型调用（purpose=opening/transition/followup_decision/content_scoring、model、success、latency_ms、prompt_version、temperature、attempts/error），逐题评分参数、ASR 转写与特征、evidence 原句/要点/检索片段编号分别存档于 `evaluations`、`interview_turns`。
+5. 复跑验证：`docker compose exec api python -m app.scripts.validate_scoring`（真实 Key 下会走 LLM 路径，如实记录排序、重复一致性与维度区分结果）。
+
 ## LLM 与降级模式
 
 - 配置 `DEEPSEEK_API_KEY`（真实 Key 只放本地 `.env`）后，开场/过渡语与追问决策调用 DeepSeek OpenAI 兼容接口，要求返回严格 JSON；
