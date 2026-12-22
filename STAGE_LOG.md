@@ -49,3 +49,18 @@
 - Git：commit `f2deb977568dfc0d48f17b9a61a55ee0a1bae937`，分支 main，提交信息 `stage3: 模拟面试 组卷追问、断点续面与文字回放`
 - 未完成/风险：验收环境未提供真实 DeepSeek API Key，流程以显式降级模式（模板话术 + 规则追问，会话 `degraded_events` 与前端提示）验证；DeepSeek 调用代码已按 OpenAI 兼容协议实现，但实时 LLM 调用路径未在本环境实测。语音录音/ASR 与评分/报告按计划分别在阶段 4、5 接入。无其他风险。
 - 砍功能记录：无
+
+## 阶段4 语音链路 — 2026-12-22
+- 内容：`0004_voice` 迁移（`transcribed` 状态、音频 MIME 类型）；音频授权校验（`consent_audio`）、ffmpeg 解码 16k PCM、Fernet 加密私有音频卷、faster-whisper small 本地 ASR 与 OpenAI 兼容 ASR 客户端；语音作答/转写修正/确认提交接口与鉴权音频回放；表达特征计算（语速、停顿次数、静默率、填充词比例、ASR 置信度、回答时长）；ASR 关闭/异常自动切文字并记录降级事件；前端语音模式选择、录音授权弹窗、MediaRecorder 录音上传、转写修正、特征展示、录音播放与降级切文字
+- 验收：
+  - 语音成功链路：生成 11.19 秒中文语音 WAV，授权上传后返回 `status=transcribed, asr_status=ok`，faster-whisper small 转写文本为“这个知识点我了解一些,主要思路是围绕基本概念展开, 但是具体底层原理和项目中的优化还需要再输理。”，`asr_confidence=0.8423`；特征值 `duration_sec=11.195, speech_rate_cpm=235.8, pause_count=2, silence_ratio=0.4122, filler_count=1, filler_ratio=0.0227, filler_words={"这个":1}`。
+  - 授权校验：`consent_audio=false` 上传返回 403 `AUDIO_CONSENT_REQUIRED`，题目仍为 `asking`、`has_audio=false`，未保存音频；审计记录 `audio_consent_denied`。
+  - 转写修正与确认：待确认状态下调用 `/next` 返回 409 `ASR_CONFIRM_REQUIRED`；通过 `correct-asr` 修正文本并确认后状态变为 `answered`、`was_corrected=true`、`transcript_corrected=true`，语速按修正文本由 235.8 重算为 343.0；随后 `/next` 正常进入追问。`GET /sessions/{id}` 在转写待确认时返回同一 `transcribed` 状态、转写文本与 `has_audio=true`（刷新可恢复）。
+  - 加密存储：`/data/audio` 私有卷中录音文件名为 UUID `.enc`，内容为非明文密文（首字节 `67414141`，非 RIFF/WAV）；数据库记录 `answer_audio_path`、`audio_mime_type=audio/wav`、`consent_audio=true`、`asr_confidence` 与完整 `speech_features`；审计记录 `audio_upload`、`asr_correction`。
+  - 音频回放与权限：本人 `GET /sessions/{id}/turns/{id}/audio` 返回 200 且解密后字节与原上传文件完全一致（493734 字节）；教师访问 403 `AUDIO_ACCESS_FORBIDDEN`；未登录 401；非本人 403。
+  - ASR 关停降级：以 `ASR_MODE=disabled` 重建 API 后上传授权音频返回 200 `{status:"text_fallback", asr_status:"degraded", degraded:true, fallback_mode:"text"}`，会话 `degraded_events` 增加 `asr_unavailable`，题目保持 `asking` 且 `has_audio=false`，音频卷文件数保持 1 不变（未新增落盘）；随后提交文字回答可继续追问/结束，回放保留降级事件且该轮 `has_audio=false`。
+  - 浏览器：选择语音模式创建场次；点击开始录音先弹出“录音授权确认”弹窗，取消不录音；同意后通过 Web Audio 注入中文语音流并驱动 `MediaRecorder` 录音上传，页面显示 ASR 转写、置信度 84.2%、语速 236.6 字/分、停顿 2 次、静默率 43.4%、填充词 2.3%、录音时长 11.2 秒；修正文本后确认提交进入“追问 1/2”；回放页展示原始转写、特征值并可播放录音，控制台无错误。
+  - 迁移与服务：`alembic check` 输出 `No new upgrade operations detected`；`/health` 返回 `version=0.5.0`；`db/api/web` 均 healthy，首页与 `/interview` 返回 200。
+- Git：commit `95faaeae865c82f15af9fec16f3d5e003535cb7c`，分支 main，提交信息 `stage4: 语音链路 授权加密录音、ASR转写修正与表达特征`
+- 未完成/风险：ASR 验收使用本地 faster-whisper small（CPU int8，模型缓存于 `asr_models` 卷约 464MB）；OpenAI 兼容 ASR 分支已实现但无真实 Key，未做实时调用验证。音频删除接口与统一数据删除按设计书在阶段 7 实现；表达 3 维评分映射、逐题得分与报告在阶段 5 实现。无其他风险。
+- 砍功能记录：无
