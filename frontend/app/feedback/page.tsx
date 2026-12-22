@@ -53,6 +53,13 @@ function formatNumber(value: number | null | undefined, digits = 1): string {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
 }
 
+function sampleLabel(sampleTurns?: number, sampleSessions?: number): string | null {
+  const parts: string[] = [];
+  if (typeof sampleTurns === "number") parts.push(`样本 ${sampleTurns} 轮`);
+  if (typeof sampleSessions === "number") parts.push(`${sampleSessions} 场`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function formatDelta(delta: number | null | undefined): string {
   if (typeof delta !== "number" || !Number.isFinite(delta)) return "—";
   if (delta > 0) return `+${delta.toFixed(1)}`;
@@ -410,6 +417,33 @@ export default function FeedbackPage() {
     }
   }
 
+  async function handleRegeneratePlan() {
+    if (!token || !positionId || creatingPlan) return;
+    if (
+      !window.confirm(
+        "确定要重新生成本周练习计划吗？现有计划任务与完成进度将被新计划替换。",
+      )
+    ) {
+      return;
+    }
+    setCreatingPlan(true);
+    setActionError(null);
+    try {
+      const data = await api.createFeedbackPlan(token, positionId, true);
+      setPlan(data);
+      setPlanMessage(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearStoredToken();
+        setToken(null);
+      } else {
+        setActionError(err instanceof ApiError ? err.message : "重新生成练习计划失败");
+      }
+    } finally {
+      setCreatingPlan(false);
+    }
+  }
+
   async function handleToggleTask(task: PlanTask) {
     if (!token || !positionId || taskBusyId !== null) return;
     setTaskBusyId(task.id);
@@ -546,6 +580,17 @@ export default function FeedbackPage() {
           ) : diagnosis ? (
             <>
               <p className="mt-2 text-xs leading-6 text-[#637068]">{diagnosis.note}</p>
+              <p className="mt-1 text-[11px] text-[#87938b]">
+                诊断样本量：依据 {diagnosis.based_on_sessions.length} 场已评估面试
+                {(() => {
+                  const turns = diagnosis.weak_skill_nodes.reduce(
+                    (sum, node) => sum + (node.sample_turns ?? node.turn_count ?? 0),
+                    0,
+                  );
+                  return turns > 0 ? ` · 短板节点合计样本 ${turns} 轮` : "";
+                })()}
+                ；样本较少时结论仅供参考。
+              </p>
               <div className="mt-4">
                 <p className="text-xs font-semibold text-[#33473d]">失分率前 3 技能节点</p>
                 <div className="mt-2 space-y-2.5">
@@ -571,6 +616,8 @@ export default function FeedbackPage() {
                       <p className="mt-1.5 text-[11px] text-[#78847c]">
                         节点均分 {node.avg_score.toFixed(1)} · 已评轮次 {node.turn_count} · 涉及题目 {node.question_count} · 场次{" "}
                         {node.sessions.map((sid) => `#${sid}`).join("、")}
+                        {sampleLabel(node.sample_turns, node.sample_sessions) &&
+                          ` · ${sampleLabel(node.sample_turns, node.sample_sessions)}`}
                       </p>
                     </div>
                   ))}
@@ -591,6 +638,8 @@ export default function FeedbackPage() {
                       <p className="mt-1 text-[11px] text-[#78847c]">
                         均分 {dim.avg_score.toFixed(1)} · 本人总均值 {dim.overall_mean.toFixed(1)}
                         {dim.peer_avg !== null ? ` · 同岗位均值 ${dim.peer_avg.toFixed(1)}` : ""}
+                        {sampleLabel(dim.sample_turns, dim.sample_sessions) &&
+                          ` · ${sampleLabel(dim.sample_turns, dim.sample_sessions)}`}
                       </p>
                     </div>
                   ))}
@@ -611,9 +660,14 @@ export default function FeedbackPage() {
                           style={{ width: `${Math.max(0, Math.min(100, dim.avg_score))}%` }}
                         />
                       </div>
-                      <span className="w-28 shrink-0 text-right font-mono text-[#33473d]">
+                      <span className="w-40 shrink-0 text-right font-mono text-[#33473d]">
                         {dim.avg_score.toFixed(1)}
                         {dim.peer_avg !== null && ` / 均值 ${dim.peer_avg.toFixed(1)}`}
+                        {sampleLabel(dim.sample_turns, dim.sample_sessions) && (
+                          <span className="block text-[10px] text-[#87938b]">
+                            {sampleLabel(dim.sample_turns, dim.sample_sessions)}
+                          </span>
+                        )}
                       </span>
                     </div>
                   ))}
@@ -639,6 +693,8 @@ export default function FeedbackPage() {
                       <p className="text-sm font-semibold text-[#223c31]">{group.skill_node_name}</p>
                       <span className="rounded-full bg-[#f4ddd5] px-2.5 py-0.5 text-[11px] font-medium text-[#95402e]">
                         近 {recommendations.based_on_sessions.length} 场失分率 {group.loss_rate.toFixed(1)}%
+                        {sampleLabel(group.sample_turns, group.sample_sessions) &&
+                          ` · ${sampleLabel(group.sample_turns, group.sample_sessions)}`}
                       </span>
                     </div>
                     <div className="mt-3 space-y-2.5">
@@ -690,7 +746,15 @@ export default function FeedbackPage() {
             )}
           </div>
           {plan ? (
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handleRegeneratePlan}
+                disabled={creatingPlan}
+                className="rounded-sm border border-[#173f33]/25 bg-[#fdfbf7] px-4 py-2 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/45 disabled:opacity-60"
+              >
+                {creatingPlan ? "正在重新生成…" : "重新生成周计划"}
+              </button>
               <span className="font-mono text-sm font-semibold text-[#23604d]">{plan.summary.progress_percent.toFixed(1)}%</span>
               <div className="h-2 w-32 overflow-hidden rounded-full bg-[#ece8dd]">
                 <div className="h-full rounded-full bg-[#173f33]" style={{ width: `${plan.summary.progress_percent}%` }} />

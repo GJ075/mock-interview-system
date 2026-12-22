@@ -12,6 +12,7 @@ import {
   Position,
   SessionList,
   TeacherClassSummary,
+  TeacherCommonWeakness,
   UpdateMePayload,
   User,
   UserRole,
@@ -51,6 +52,17 @@ function toProfileForm(user: User): ProfileForm {
     skillTags: user.skill_tags.join(", "),
     targetPositionId: user.target_position_id ? String(user.target_position_id) : "",
   };
+}
+
+function formatWeakness(item: TeacherCommonWeakness): string {
+  if (typeof item === "string") return item;
+  const name = item.dimension ?? item.skill_node_name ?? item.name ?? "未命名短板";
+  const parts = [name];
+  if (typeof item.count === "number") parts.push(`${item.count} 人次`);
+  if (typeof item.avg_score === "number") parts.push(`均分 ${item.avg_score.toFixed(1)}`);
+  const lossRate = item.loss_rate ?? item.avg_loss_rate;
+  if (typeof lossRate === "number") parts.push(`失分率 ${lossRate.toFixed(1)}%`);
+  return parts.join(" · ");
 }
 
 function formatDate(value: string | null): string {
@@ -103,7 +115,9 @@ export default function MePage() {
         const me = await api.me(authToken);
         const [sessionData, classSummary, positionList] = await Promise.all([
           api.mySessions(authToken),
-          me.role === "teacher" ? api.classSummary(authToken) : Promise.resolve(null),
+          me.role === "teacher"
+            ? api.classSummary(authToken).catch(() => null)
+            : Promise.resolve(null),
           api.positions(authToken),
         ]);
 
@@ -198,7 +212,7 @@ export default function MePage() {
       setForm(toProfileForm(updated));
       setNotice("个人资料已保存");
       if (updated.role === "teacher") {
-        setSummary(await api.classSummary(token));
+        setSummary(await api.classSummary(token).catch(() => null));
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -355,7 +369,10 @@ export default function MePage() {
               </section>
 
               {summary && (
-                <section className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/90 p-6">
+                <section
+                  id="class-summary"
+                  className="rounded-2xl border border-[#173f33]/12 bg-[#fbf9f4]/90 p-6"
+                >
                   <p className="text-[11px] font-semibold tracking-[0.2em] text-[#a24c2f]">
                     CLASS SUMMARY
                   </p>
@@ -372,6 +389,69 @@ export default function MePage() {
                       </p>
                     </div>
                   </div>
+
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <div className="rounded-lg bg-[#f3eee3] px-4 py-3">
+                      <p className="text-xs text-[#637068]">班级平均分</p>
+                      <p className="mt-1 font-display text-2xl text-[#23604d]">
+                        {typeof (summary.class_average_score ?? summary.average_score) ===
+                        "number"
+                          ? (summary.class_average_score ?? summary.average_score)!.toFixed(1)
+                          : "暂无数据"}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-[#f3eee3] px-4 py-3">
+                      <p className="text-xs text-[#637068]">
+                        {typeof summary.evaluated_student_count === "number"
+                          ? "已评估人数"
+                          : "已评估场次"}
+                      </p>
+                      <p className="mt-1 font-display text-2xl text-[#23604d]">
+                        {summary.evaluated_count ??
+                          summary.evaluated_student_count ??
+                          "暂无数据"}
+                      </p>
+                      {typeof summary.evaluated_report_count === "number" && (
+                        <p className="mt-1 text-[11px] text-[#87938b]">
+                          已评估报告 {summary.evaluated_report_count} 份
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {summary.common_weaknesses && summary.common_weaknesses.length > 0 && (
+                    <div className="mt-5">
+                      <p className="text-xs font-semibold text-[#33473d]">班级常见短板</p>
+                      <ul className="mt-2 space-y-1.5">
+                        {summary.common_weaknesses.map((item, index) => (
+                          <li
+                            key={index}
+                            className="rounded-lg bg-[#f8ece5] px-3 py-2 text-xs leading-6 text-[#7d4b3d]"
+                          >
+                            {formatWeakness(item)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {summary.weakest_dimensions && summary.weakest_dimensions.length > 0 && (
+                    <div className="mt-5">
+                      <p className="text-xs font-semibold text-[#33473d]">班级最弱维度</p>
+                      <ul className="mt-2 space-y-1.5">
+                        {summary.weakest_dimensions.map((item) => (
+                          <li
+                            key={item.dimension}
+                            className="rounded-lg bg-[#f3eee3] px-3 py-2 text-xs leading-6 text-[#4e5e55]"
+                          >
+                            {item.dimension} · 均分 {item.avg_score.toFixed(1)}
+                            {typeof item.sample_count === "number" &&
+                              ` · 样本 ${item.sample_count}`}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                   <div className="mt-5 space-y-3">
                     {Object.entries(summary.major_breakdown).length === 0 ? (
@@ -395,7 +475,7 @@ export default function MePage() {
                   </div>
 
                   <p className="mt-5 border-t border-[#173f33]/10 pt-4 text-xs leading-6 text-[#78847c]">
-                    仅展示本班聚合人数，不包含学生姓名、学号与个人音频；教师不可查看个人作答明细。
+                    仅展示本班聚合数据（人数、平均分、常见短板），不包含学生姓名、学号与个人音频；教师不可查看个人作答明细。
                   </p>
                 </section>
               )}

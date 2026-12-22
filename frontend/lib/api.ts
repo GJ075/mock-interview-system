@@ -205,6 +205,12 @@ export type NextResponse = {
   session: SessionDetail;
 };
 
+export type ReplayTurnEvaluation = {
+  dimension: string;
+  score: number | null;
+  evidence: string | null;
+};
+
 export type ReplayTurn = {
   id: number;
   turn_index: number;
@@ -222,6 +228,9 @@ export type ReplayTurn = {
   asr_raw_text: string | null;
   asr_confidence: number | null;
   speech_features: SpeechFeatures | null;
+  evaluations?: ReplayTurnEvaluation[];
+  turn_score?: number | null;
+  total_score?: number | null;
 };
 
 export type ReplayResponse = {
@@ -282,15 +291,16 @@ export type PeerAvgSnapshot = {
 };
 
 export type ReportDimensionScores = {
-  content?: Record<string, number>;
-  expression?: Record<string, number>;
+  content?: Record<string, number | null>;
+  expression?: Record<string, number | null>;
   content_score?: number;
   expression_score?: number | null;
   total_score?: number;
   grade?: string;
   weights?: Record<string, number>;
-  expression_available?: boolean;
+  expression_available?: boolean | null;
   expression_note?: string;
+  expression_basis?: string | Record<string, unknown> | null;
   scored_turns?: number;
   voice_turns?: number;
   followup_turns?: number;
@@ -328,6 +338,7 @@ export type ReportResponse = {
   feedback_prompt_version?: string | null;
   feedback_degraded_reason?: string | null;
   peer_avg_snapshot: PeerAvgSnapshot;
+  expression_basis?: string | Record<string, unknown> | null;
   created_at: string;
   evaluated_at: string | null;
   turns: TurnEvaluation[];
@@ -344,6 +355,8 @@ export type SkillNodeWeakness = {
   turn_count: number;
   question_count: number;
   sessions: number[];
+  sample_turns?: number;
+  sample_sessions?: number;
 };
 
 export type DimensionWeakness = {
@@ -355,6 +368,8 @@ export type DimensionWeakness = {
   below_mean: boolean;
   peer_avg: number | null;
   sessions: number[];
+  sample_turns?: number;
+  sample_sessions?: number;
 };
 
 export type DimensionAverage = {
@@ -365,6 +380,8 @@ export type DimensionAverage = {
   overall_mean: number;
   gap: number;
   below_mean: boolean;
+  sample_turns?: number;
+  sample_sessions?: number;
 };
 
 export type DiagnosisResponse = {
@@ -396,6 +413,8 @@ export type SkillNodeRecommendation = {
   loss_rate: number;
   turn_count: number;
   sessions: number[];
+  sample_turns?: number;
+  sample_sessions?: number;
   resources: ResourceRecommendation[];
 };
 
@@ -656,10 +675,38 @@ export type DeleteMyDataResponse = {
   message: string;
 };
 
+export type TeacherCommonWeakness =
+  | string
+  | {
+      dimension?: string;
+      skill_node_name?: string;
+      name?: string;
+      count?: number;
+      avg_score?: number | null;
+      loss_rate?: number | null;
+      avg_loss_rate?: number | null;
+      source?: string;
+    };
+
 export type TeacherClassSummary = {
   class_name: string;
   student_count: number;
   major_breakdown: Record<string, number>;
+  class_average_score?: number | null;
+  average_score?: number | null;
+  evaluated_count?: number;
+  evaluated_student_count?: number;
+  evaluated_report_count?: number;
+  common_weaknesses?: TeacherCommonWeakness[];
+  weakest_dimensions?: Array<{
+    dimension: string;
+    avg_score: number;
+    sample_count?: number;
+  }>;
+};
+
+export type DeleteTurnAudioResponse = {
+  deleted: boolean;
 };
 
 export type Position = {
@@ -1089,6 +1136,13 @@ export const api = {
     }
     return response.blob();
   },
+  deleteTurnAudio(token: string, sessionId: number, turnId: number) {
+    return request<DeleteTurnAudioResponse>(
+      `/api/v1/sessions/${sessionId}/turns/${turnId}/audio`,
+      { method: "DELETE" },
+      token,
+    );
+  },
   nextStep(token: string, sessionId: number) {
     return request<NextResponse>(
       `/api/v1/sessions/${sessionId}/next`,
@@ -1109,6 +1163,13 @@ export const api = {
   evaluateSession(token: string, sessionId: number) {
     return request<ReportResponse>(
       `/api/v1/sessions/${sessionId}/evaluate`,
+      { method: "POST" },
+      token,
+    );
+  },
+  reevaluateSession(token: string, sessionId: number) {
+    return request<ReportResponse>(
+      `/api/v1/sessions/${sessionId}/reevaluate`,
       { method: "POST" },
       token,
     );
@@ -1164,12 +1225,15 @@ export const api = {
     const query = positionId ? `?position_id=${positionId}` : "";
     return request<PlanResponse>(`/api/v1/feedback/plan${query}`, {}, token);
   },
-  createFeedbackPlan(token: string, positionId?: number | null) {
+  createFeedbackPlan(token: string, positionId?: number | null, regenerate = false) {
     return request<PlanResponse>(
       "/api/v1/feedback/plan",
       {
         method: "POST",
-        body: JSON.stringify({ position_id: positionId ?? null }),
+        body: JSON.stringify({
+          position_id: positionId ?? null,
+          ...(regenerate ? { regenerate: true } : {}),
+        }),
       },
       token,
     );

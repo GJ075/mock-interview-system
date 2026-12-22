@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { SiteHeader } from "@/components/SiteHeader";
+import { TurnAudioControls } from "@/components/TurnAudioControls";
 import { api, ApiError, ReplayResponse } from "@/lib/api";
 import { clearStoredToken, getStoredToken } from "@/lib/auth";
 
@@ -56,66 +57,6 @@ function formatPercent(value: number | null | undefined): string {
     : "—";
 }
 
-function VoiceAudioPlayer({
-  token,
-  sessionId,
-  turnId,
-}: {
-  token: string;
-  sessionId: number;
-  turnId: number;
-}) {
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [playerError, setPlayerError] = useState<string | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (audioUrl) {
-        URL.revokeObjectURL(audioUrl);
-      }
-    };
-  }, [audioUrl]);
-
-  async function loadAudio() {
-    if (loading || audioUrl) {
-      return;
-    }
-    setLoading(true);
-    setPlayerError(null);
-    try {
-      const blob = await api.turnAudio(token, sessionId, turnId);
-      setAudioUrl(URL.createObjectURL(blob));
-    } catch (err) {
-      setPlayerError(err instanceof ApiError ? err.message : "加载录音失败");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <div className="mt-3">
-      {audioUrl ? (
-        <audio controls autoPlay src={audioUrl} className="w-full" />
-      ) : (
-        <button
-          type="button"
-          onClick={loadAudio}
-          disabled={loading}
-          className="rounded-sm border border-[#173f33]/20 bg-[#fdfbf7] px-4 py-2 text-xs font-medium text-[#33473d] transition hover:border-[#173f33]/40 disabled:opacity-60"
-        >
-          {loading ? "正在解密加载录音…" : "播放本题录音"}
-        </button>
-      )}
-      {playerError && (
-        <p role="alert" className="mt-2 text-xs text-[#8f3523]">
-          {playerError}
-        </p>
-      )}
-    </div>
-  );
-}
-
 export default function InterviewReplayPage() {
   const params = useParams<{ id: string }>();
   const sessionId = Number(params.id);
@@ -124,6 +65,27 @@ export default function InterviewReplayPage() {
   const [replay, setReplay] = useState<ReplayResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  async function handleAudioDeleted(turnId: number) {
+    setNotice("本题录音已删除");
+    if (!token) return;
+    try {
+      setReplay(await api.sessionReplay(token, sessionId));
+    } catch {
+      // 刷新失败时本地置 has_audio=false，保证状态与删除结果一致
+      setReplay((previous) =>
+        previous
+          ? {
+              ...previous,
+              turns: previous.turns.map((turn) =>
+                turn.id === turnId ? { ...turn, has_audio: false } : turn,
+              ),
+            }
+          : previous,
+      );
+    }
+  }
 
   useEffect(() => {
     const storedToken = getStoredToken();
@@ -320,12 +282,18 @@ export default function InterviewReplayPage() {
           )}
         </div>
 
+        {notice && (
+          <p role="status" className="mb-4 rounded-sm border border-[#2d6a55]/20 bg-[#e4efe7] px-4 py-3 text-sm text-[#23604d]">
+            {notice}
+          </p>
+        )}
         {replay.turns.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#173f33]/15 bg-[#fbf9f4]/70 px-6 py-10 text-center text-sm text-[#78847c]">
             本场面试暂无问答记录。
           </div>
         ) : (
           replay.turns.map((turn, index) => {
+            const turnScore = turn.turn_score ?? turn.total_score;
             const decision = turn.decision as
               | { action?: string; reason?: string; source?: string }
               | null;
@@ -353,8 +321,16 @@ export default function InterviewReplayPage() {
                       </span>
                     )}
                   </div>
-                  <span className="font-mono text-xs text-[#78847c]">
-                    用时 {formatClock(turn.duration_sec)}
+                  <span className="flex items-center gap-2">
+                    {typeof turnScore === "number" && (
+                      <span className="rounded-full border border-[#173f33]/15 px-2.5 py-1 text-[11px] font-medium text-[#33473d]">
+                        本题得分{" "}
+                        <strong className="font-mono">{turnScore.toFixed(1)}</strong>
+                      </span>
+                    )}
+                    <span className="font-mono text-xs text-[#78847c]">
+                      用时 {formatClock(turn.duration_sec)}
+                    </span>
                   </span>
                 </div>
 
@@ -376,22 +352,25 @@ export default function InterviewReplayPage() {
                   </p>
                 </div>
 
-                {turn.has_audio && turn.speech_features && (
+                {turn.has_audio && (
                   <div className="mt-3 rounded-xl border border-[#173f33]/10 bg-[#f7f3ea] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-semibold text-[#33473d]">
                         语音转写与表达特征（原始特征值）
                       </p>
-                      <span className="text-[11px] text-[#87938b]">
-                        来源：{turn.speech_features.asr_provider ?? "asr"} ·{" "}
-                        {turn.speech_features.asr_model ?? "—"}
-                      </span>
+                      {turn.speech_features && (
+                        <span className="text-[11px] text-[#87938b]">
+                          来源：{turn.speech_features.asr_provider ?? "asr"} ·{" "}
+                          {turn.speech_features.asr_model ?? "—"}
+                        </span>
+                      )}
                     </div>
                     {turn.asr_raw_text && turn.asr_raw_text !== turn.answer_text && (
                       <p className="mt-2 rounded-sm bg-[#efe9dc] px-3 py-2 text-xs leading-6 text-[#6b6255]">
                         原始转写：{turn.asr_raw_text}
                       </p>
                     )}
+                    {turn.speech_features && (
                     <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                       {[
                         [
@@ -413,15 +392,60 @@ export default function InterviewReplayPage() {
                         </div>
                       ))}
                     </div>
-                    <VoiceAudioPlayer
+                    )}
+                    <TurnAudioControls
                       token={token}
                       sessionId={replay.session_id}
                       turnId={turn.id}
+                      onDeleted={handleAudioDeleted}
                     />
                     <p className="mt-2 text-[11px] leading-5 text-[#87938b]">
                       表达 3 维（语速、清晰度、自信度）由评分引擎根据以上原始特征按固定规则映射，逐维评分与依据见评估报告。
                     </p>
                   </div>
+                )}
+
+                {turn.evaluations && turn.evaluations.length > 0 ? (
+                  <div className="mt-3 rounded-xl border border-[#173f33]/10 bg-[#fdfbf7] p-4">
+                    <p className="text-xs font-semibold text-[#33473d]">
+                      本题逐维得分与证据
+                      {typeof turnScore === "number" && (
+                        <span className="ml-2 font-mono font-medium text-[#23604d]">
+                          本题得分 {turnScore.toFixed(1)}
+                        </span>
+                      )}
+                    </p>
+                    <div className="mt-2.5 space-y-2.5">
+                      {turn.evaluations.map((evaluation, evalIndex) => (
+                        <div
+                          key={`${evaluation.dimension}-${evalIndex}`}
+                          className="rounded-lg border border-[#173f33]/10 bg-[#fbf9f4] px-3.5 py-2.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-[#173f33] px-2.5 py-0.5 text-[11px] font-medium text-[#f8f5ee]">
+                              {evaluation.dimension}
+                            </span>
+                            <span className="font-mono text-sm font-semibold text-[#223c31]">
+                              {typeof evaluation.score === "number"
+                                ? `${evaluation.score.toFixed(1)} 分`
+                                : "无语音数据"}
+                            </span>
+                          </div>
+                          {evaluation.evidence && (
+                            <p className="mt-1.5 whitespace-pre-line text-xs leading-6 text-[#4e5e55]">
+                              证据：{evaluation.evidence}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  completed && (
+                    <p className="mt-3 text-[11px] leading-5 text-[#87938b]">
+                      本题暂无逐维评分（未评估或旧数据），生成评估报告后可查看逐题得分与证据。
+                    </p>
+                  )
                 )}
 
                 {decision && (

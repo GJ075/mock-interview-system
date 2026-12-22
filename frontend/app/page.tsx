@@ -126,7 +126,7 @@ export default async function HomePage() {
             <div>
               <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
                 <span className="h-px w-9 bg-[#a24c2f]" />
-                2026 届毕业设计 · 阶段 8
+                2027 届毕业设计 · 阶段 8
               </div>
 
               <h1 className="mt-6 font-display text-5xl leading-[1.14] tracking-tight text-[#17231e] sm:text-6xl lg:text-7xl">

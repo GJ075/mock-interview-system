@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { SiteHeader } from "@/components/SiteHeader";
+import { TurnAudioControls } from "@/components/TurnAudioControls";
 import { api, ApiError, EvaluationRecord, ReportResponse, TurnEvaluation } from "@/lib/api";
 import { clearStoredToken, getStoredToken } from "@/lib/auth";
 
@@ -169,6 +170,18 @@ function RadarChart({ axes }: { axes: RadarAxis[] }) {
   );
 }
 
+function formatExpressionBasis(
+  basis: string | Record<string, unknown> | null | undefined,
+): string | null {
+  if (!basis) return null;
+  if (typeof basis === "string") return basis;
+  if (typeof basis.label === "string" && basis.label) return basis.label;
+  const parts = Object.entries(basis)
+    .filter(([, value]) => value !== null && value !== undefined && value !== "")
+    .map(([key, value]) => `${key}：${typeof value === "object" ? JSON.stringify(value) : String(value)}`);
+  return parts.length > 0 ? parts.join("；") : null;
+}
+
 function featureItems(turn: TurnEvaluation): [string, string][] {
   const features = turn.speech_features;
   if (!features) {
@@ -214,6 +227,10 @@ export default function InterviewReportPage() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [retestBusy, setRetestBusy] = useState(false);
   const [retestError, setRetestError] = useState<string | null>(null);
+  const [reevaluating, setReevaluating] = useState(false);
+  const [reevaluateError, setReevaluateError] = useState<string | null>(null);
+  const [reevaluateNotice, setReevaluateNotice] = useState<string | null>(null);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const storedToken = getStoredToken();
@@ -274,6 +291,49 @@ export default function InterviewReportPage() {
       }
     } finally {
       setEvaluating(false);
+    }
+  }
+
+  async function handleReevaluate() {
+    if (!token || reevaluating) {
+      return;
+    }
+    setReevaluating(true);
+    setReevaluateError(null);
+    setReevaluateNotice(null);
+    try {
+      const data = await api.reevaluateSession(token, sessionId);
+      setReport(data);
+      setNeedEvaluate(false);
+      setReevaluateNotice("已重新评估，报告已更新");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearStoredToken();
+        setToken(null);
+      } else {
+        setReevaluateError(err instanceof ApiError ? err.message : "重新评估失败，请稍后重试");
+      }
+    } finally {
+      setReevaluating(false);
+    }
+  }
+
+  async function handleAudioDeleted(turnId: number) {
+    setAudioNotice("本题录音已删除");
+    if (!token) return;
+    try {
+      setReport(await api.sessionReport(token, sessionId));
+    } catch {
+      setReport((previous) =>
+        previous
+          ? {
+              ...previous,
+              turns: previous.turns.map((turn) =>
+                turn.turn_id === turnId ? { ...turn, has_audio: false } : turn,
+              ),
+            }
+          : previous,
+      );
     }
   }
 
@@ -418,10 +478,15 @@ export default function InterviewReportPage() {
   const contentScores = dims.content ?? {};
   const expressionScores = dims.expression ?? {};
   const weights = dims.weights ?? {};
-  const expressionAvailable = Boolean(dims.expression_available);
-  const activeDimensions = expressionAvailable
-    ? [...CONTENT_DIMS, ...EXPRESSION_DIMS]
-    : [...CONTENT_DIMS];
+  const expressionAvailable =
+    typeof dims.expression_score === "number" && dims.expression_available !== false;
+  const expressionBasis = formatExpressionBasis(
+    dims.expression_basis ?? report.expression_basis,
+  );
+  const scoredExpressionDims = expressionAvailable
+    ? EXPRESSION_DIMS.filter((dimension) => typeof expressionScores[dimension] === "number")
+    : [];
+  const activeDimensions = [...CONTENT_DIMS, ...scoredExpressionDims];
   const totalWeight = activeDimensions.reduce(
     (sum, dimension) => sum + Number(weights[dimension] ?? 0),
     0,
@@ -433,7 +498,7 @@ export default function InterviewReportPage() {
   const peerDims = peer.dimensions ?? {};
   const radarAxes: RadarAxis[] = activeDimensions.map((dimension) => ({
     label: dimension,
-    score: Number((contentScores[dimension] ?? expressionScores[dimension] ?? 0) as number),
+    score: Number(contentScores[dimension] ?? expressionScores[dimension] ?? 0),
     peer:
       typeof peerDims[dimension] === "number" ? Number(peerDims[dimension]) : null,
   }));
@@ -496,8 +561,13 @@ export default function InterviewReportPage() {
               {expressionAvailable ? formatNumber(dims.expression_score) : "无语音数据"}
             </p>
             <p className="mt-1 text-[11px] text-[#87938b]">
-              {expressionAvailable ? "占语音总分 30%" : "文字作答不计算表达 3 维"}
+              {expressionAvailable ? "占语音总分 30%" : "无语音数据，不计算表达 3 维"}
             </p>
+            {expressionBasis && (
+              <p className="mt-1 text-[11px] leading-5 text-[#87938b]">
+                表达分依据：{expressionBasis}
+              </p>
+            )}
           </div>
           <div className="rounded-xl bg-[#f3eee3] px-5 py-4">
             <p className="text-xs text-[#87938b]">有效作答</p>
@@ -524,6 +594,14 @@ export default function InterviewReportPage() {
         )}
 
         <div className="mt-5 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={handleReevaluate}
+            disabled={reevaluating}
+            className="rounded-sm bg-[#173f33] px-5 py-2.5 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443] disabled:opacity-60"
+          >
+            {reevaluating ? "正在重新评估…" : "重新评估"}
+          </button>
           <button
             type="button"
             onClick={() => handleExport("markdown")}
@@ -567,6 +645,21 @@ export default function InterviewReportPage() {
             再开始一场
           </Link>
         </div>
+        {reevaluateNotice && (
+          <p role="status" className="mt-3 text-sm text-[#23604d]">
+            {reevaluateNotice}
+          </p>
+        )}
+        {reevaluateError && (
+          <p role="alert" className="mt-3 text-sm text-[#8f3523]">
+            {reevaluateError}
+          </p>
+        )}
+        {audioNotice && (
+          <p role="status" className="mt-3 text-sm text-[#23604d]">
+            {audioNotice}
+          </p>
+        )}
         {exportError && (
           <p role="alert" className="mt-3 text-sm text-[#8f3523]">
             {exportError}
@@ -667,7 +760,7 @@ export default function InterviewReportPage() {
             <div className="mt-4 space-y-3">
               {activeDimensions.map((dimension) => {
                 const score = Number(
-                  (contentScores[dimension] ?? expressionScores[dimension] ?? 0) as number,
+                  contentScores[dimension] ?? expressionScores[dimension] ?? 0,
                 );
                 const isExpression = EXPRESSION_DIMS.includes(dimension);
                 return (
@@ -694,8 +787,9 @@ export default function InterviewReportPage() {
                   </div>
                 );
               })}
-              {!expressionAvailable &&
-                EXPRESSION_DIMS.map((dimension) => (
+              {EXPRESSION_DIMS.filter(
+                (dimension) => !scoredExpressionDims.includes(dimension),
+              ).map((dimension) => (
                   <div key={dimension} className="opacity-70">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-medium text-[#33473d]">
@@ -712,6 +806,7 @@ export default function InterviewReportPage() {
             </div>
             <p className="mt-4 text-[11px] leading-5 text-[#87938b]">
               {dims.expression_note}
+              {expressionBasis && <> 表达分依据（expression_basis）：{expressionBasis}。</>}
               {scoring.content_models && scoring.content_models.length > 0 && (
                 <>
                   {" "}
@@ -851,9 +946,13 @@ export default function InterviewReportPage() {
                   <span className="rounded-full border border-[#173f33]/15 px-2.5 py-1 text-[#33473d]">
                     内容小计 <strong className="font-mono">{turn.content_score.toFixed(1)}</strong>
                   </span>
-                  {turn.expression_score !== null && (
+                  {turn.expression_score !== null ? (
                     <span className="rounded-full border border-[#173f33]/15 px-2.5 py-1 text-[#33473d]">
                       表达小计 <strong className="font-mono">{turn.expression_score.toFixed(1)}</strong>
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-[#173f33]/15 px-2.5 py-1 text-[#637068]">
+                      表达：无语音数据
                     </span>
                   )}
                 </div>
@@ -892,6 +991,15 @@ export default function InterviewReportPage() {
                     ))}
                   </div>
                 </div>
+              )}
+
+              {turn.has_audio && (
+                <TurnAudioControls
+                  token={token}
+                  sessionId={report.session_id}
+                  turnId={turn.turn_id}
+                  onDeleted={handleAudioDeleted}
+                />
               )}
 
               <div className="mt-4 space-y-2.5">

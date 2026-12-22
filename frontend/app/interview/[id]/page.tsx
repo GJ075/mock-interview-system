@@ -32,6 +32,32 @@ function formatNumber(value: number | null | undefined, digits = 1): string {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
 }
 
+function draftKey(sessionId: number, turnId: number): string {
+  return `mock_interview_draft_${sessionId}_${turnId}`;
+}
+
+function pauseKey(sessionId: number): string {
+  return `mock_interview_timer_pause_${sessionId}`;
+}
+
+type TimerPauseRecord = {
+  turnId: number;
+  sessionRemaining: number;
+  questionRemaining: number;
+  savedAt: number;
+};
+
+function readTimerPause(sessionId: number): TimerPauseRecord | null {
+  try {
+    const raw = window.localStorage.getItem(pauseKey(sessionId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TimerPauseRecord;
+    return typeof parsed.turnId === "number" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function formatPercent(value: number | null | undefined): string {
   return typeof value === "number" && Number.isFinite(value)
     ? `${(value * 100).toFixed(1)}%`
@@ -71,10 +97,41 @@ export default function InterviewSessionPage() {
   const recordTimerRef = useRef<number | null>(null);
   const recordStartedAtRef = useRef<number>(0);
   const uploadInProgressRef = useRef(false);
+  const [rerecordTurnId, setRerecordTurnId] = useState<number | null>(null);
+  const [timerPaused, setTimerPaused] = useState(false);
+  const sessionRef = useRef<SessionDetail | null>(null);
+  const sessionRemainingRef = useRef(0);
+  const questionRemainingRef = useRef(0);
+  const timerPausedRef = useRef(false);
 
   function syncTimers(detail: SessionDetail) {
-    setSessionRemaining(detail.status === "in_progress" ? detail.remaining_seconds : 0);
-    setQuestionRemaining(detail.current_turn?.question_remaining_seconds ?? 0);
+    sessionRef.current = detail;
+    let nextSessionRemaining = 0;
+    let nextQuestionRemaining = 0;
+    if (detail.status === "created") {
+      // 未开始：展示完整时长，不启动倒计时、不报超时
+      nextSessionRemaining = detail.duration_limit;
+      nextQuestionRemaining = detail.current_turn?.per_question_limit_sec ?? 0;
+    } else if (detail.status === "in_progress") {
+      nextSessionRemaining = detail.remaining_seconds;
+      nextQuestionRemaining = detail.current_turn?.question_remaining_seconds ?? 0;
+      // 离线/隐藏期间暂停计时：同一题的暂停记录优先于服务端剩余（离线时长不计）
+      const pause = detail.current_turn ? readTimerPause(detail.id) : null;
+      if (pause && detail.current_turn && pause.turnId === detail.current_turn.id) {
+        nextSessionRemaining = Math.min(
+          detail.duration_limit,
+          Math.max(nextSessionRemaining, pause.sessionRemaining),
+        );
+        nextQuestionRemaining = Math.min(
+          detail.current_turn.per_question_limit_sec,
+          Math.max(nextQuestionRemaining, pause.questionRemaining),
+        );
+      }
+    }
+    sessionRemainingRef.current = nextSessionRemaining;
+    questionRemainingRef.current = nextQuestionRemaining;
+    setSessionRemaining(nextSessionRemaining);
+    setQuestionRemaining(nextQuestionRemaining);
   }
 
   useEffect(() => {
@@ -120,15 +177,67 @@ export default function InterviewSessionPage() {
   }, [sessionId]);
 
   useEffect(() => {
-    if (!session || session.status !== "in_progress") {
+    sessionRef.current = session;
+  }, [session]);
+
+  useEffect(() => {
+    if (
+      !session ||
+      session.status !== "in_progress" ||
+      session.current_turn?.status === "answered"
+    ) {
       return;
     }
     const timer = window.setInterval(() => {
-      setSessionRemaining((value) => Math.max(0, value - 1));
-      setQuestionRemaining((value) => Math.max(0, value - 1));
+      if (timerPausedRef.current || document.hidden) {
+        return;
+      }
+      sessionRemainingRef.current = Math.max(0, sessionRemainingRef.current - 1);
+      questionRemainingRef.current = Math.max(0, questionRemainingRef.current - 1);
+      setSessionRemaining(sessionRemainingRef.current);
+      setQuestionRemaining(questionRemainingRef.current);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [session?.id, session?.status, session?.current_turn?.id]);
+  }, [session?.id, session?.status, session?.current_turn?.id, session?.current_turn?.status]);
+
+  // 页面隐藏/关闭时记录剩余时间，回来时扣除离线时长（即暂停计时）
+  useEffect(() => {
+    function savePause() {
+      const current = sessionRef.current;
+      if (!current || current.status !== "in_progress" || !current.current_turn) {
+        return;
+      }
+      try {
+        const record: TimerPauseRecord = {
+          turnId: current.current_turn.id,
+          sessionRemaining: sessionRemainingRef.current,
+          questionRemaining: questionRemainingRef.current,
+          savedAt: Date.now(),
+        };
+        window.localStorage.setItem(pauseKey(current.id), JSON.stringify(record));
+      } catch {
+        // localStorage 不可用时仅靠隐藏暂停
+      }
+    }
+    function handleVisibility() {
+      if (document.hidden) {
+        timerPausedRef.current = true;
+        setTimerPaused(true);
+        savePause();
+      } else {
+        timerPausedRef.current = false;
+        setTimerPaused(false);
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("beforeunload", savePause);
+    window.addEventListener("pagehide", savePause);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("beforeunload", savePause);
+      window.removeEventListener("pagehide", savePause);
+    };
+  }, []);
 
   useEffect(() => {
     const turn = session?.current_turn;
@@ -147,6 +256,45 @@ export default function InterviewSessionPage() {
       return null;
     });
   }, [session?.current_turn?.id, session?.current_turn?.status]);
+
+  // 文字草稿按 session+turn 持久化，刷新/重进恢复
+  useEffect(() => {
+    const turn = session?.current_turn;
+    if (!session || !turn || turn.status === "answered" || turn.status === "transcribed") {
+      return;
+    }
+    try {
+      setAnswer(window.localStorage.getItem(draftKey(session.id, turn.id)) ?? "");
+    } catch {
+      setAnswer("");
+    }
+  }, [session?.id, session?.current_turn?.id, session?.current_turn?.status]);
+
+  function handleAnswerChange(value: string) {
+    setAnswer(value);
+    const turn = sessionRef.current?.current_turn;
+    if (!sessionRef.current || !turn) {
+      return;
+    }
+    try {
+      if (value) {
+        window.localStorage.setItem(draftKey(sessionRef.current.id, turn.id), value);
+      } else {
+        window.localStorage.removeItem(draftKey(sessionRef.current.id, turn.id));
+      }
+    } catch {
+      // 草稿保存失败不阻断作答
+    }
+  }
+
+  function clearDraft(turnId: number | null | undefined) {
+    if (!turnId) return;
+    try {
+      window.localStorage.removeItem(draftKey(sessionId, turnId));
+    } catch {
+      // ignore
+    }
+  }
 
   useEffect(() => {
     if (recording && recordingSeconds >= 120) {
@@ -331,6 +479,7 @@ export default function InterviewSessionPage() {
         return;
       }
       setTranscript(result.answer_text ?? result.asr_raw_text ?? "");
+      setRerecordTurnId(null);
       await refreshSession(token);
       setNotice("转写完成，请核对或修正后确认提交");
     } catch (err) {
@@ -371,6 +520,7 @@ export default function InterviewSessionPage() {
       setSession(result.session);
       syncTimers(result.session);
       setLastDecision(result.decision);
+      setRerecordTurnId(null);
       setTranscript("");
       setAudioPreviewUrl((previous) => {
         if (previous) {
@@ -435,6 +585,7 @@ export default function InterviewSessionPage() {
     setError(null);
     try {
       const result = await api.nextStep(token, sessionId);
+      setRerecordTurnId(null);
       setSession(result.session);
       syncTimers(result.session);
       setLastDecision(result.decision);
@@ -468,8 +619,10 @@ export default function InterviewSessionPage() {
     setLastDecision(null);
     let answerSaved = false;
     try {
+      const submittedTurnId = session.current_turn?.id;
       await api.submitAnswer(token, session.id, answer.trim());
       answerSaved = true;
+      clearDraft(submittedTurnId);
       const result = await api.nextStep(token, session.id);
       setSession(result.session);
       syncTimers(result.session);
@@ -716,8 +869,11 @@ export default function InterviewSessionPage() {
   const asrDegraded = degradedEvents.some((event) => event.stage === "asr");
   const isVoiceMode = session.mode === "voice" && !modeFallback && !asrDegraded;
   const features = currentTurn?.speech_features ?? null;
-  const questionOver = Boolean(currentTurn) && questionRemaining <= 0;
-  const sessionOver = sessionRemaining <= 0 || session.session_timed_out;
+  const isCreated = session.status === "created";
+  const questionOver =
+    session.status === "in_progress" && Boolean(currentTurn) && questionRemaining <= 0;
+  const sessionOver =
+    session.status === "in_progress" && (sessionRemaining <= 0 || session.session_timed_out);
   const progressPercent = Math.min(
     100,
     Math.round((session.completed_main_questions / Math.max(1, session.total_questions)) * 100),
@@ -729,7 +885,7 @@ export default function InterviewSessionPage() {
         <div>
           <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
             <span className="h-px w-9 bg-[#a24c2f]" />
-            SIMULATED INTERVIEW · IN PROGRESS
+            {isCreated ? "SIMULATED INTERVIEW · NOT STARTED" : "SIMULATED INTERVIEW · IN PROGRESS"}
           </div>
           <h1 className="mt-3 font-display text-3xl text-[#17231e] sm:text-4xl">
             {session.position_name} 模拟面试
@@ -828,7 +984,47 @@ export default function InterviewSessionPage() {
                 </p>
               </div>
 
-              {isVoiceMode && currentTurn.status === "transcribed" ? (
+              {currentTurn.status === "answered" ? (
+                <div className="mt-7 rounded-2xl border border-[#173f33]/12 bg-[#f7f3ea] p-5 sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[#223c31]">本题答案已提交</p>
+                      <p className="mt-1 text-xs leading-6 text-[#78847c]">
+                        上次提交后尚未进入下一步，刷新或重进不会丢失；点击继续后系统将判断追问、换题或结束。
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-[#dce8de] px-3 py-1 text-[11px] font-medium text-[#23604d]">
+                      已提交 · 待继续
+                    </span>
+                  </div>
+                  <div className="mt-4 rounded-xl border border-[#173f33]/10 bg-[#fdfbf7] px-4 py-3.5">
+                    <p className="text-[11px] font-semibold tracking-[0.16em] text-[#87938b]">
+                      已提交的答案
+                    </p>
+                    <p className="mt-1.5 whitespace-pre-line text-sm leading-7 text-[#3f5148]">
+                      {currentTurn.answer_text ?? currentTurn.asr_raw_text ?? "（答案已保存）"}
+                    </p>
+                  </div>
+                  {notice && (
+                    <p role="status" className="mt-3 rounded-sm border border-[#2d6a55]/20 bg-[#e4efe7] px-4 py-3 text-sm text-[#23604d]">
+                      {notice}
+                    </p>
+                  )}
+                  {error && (
+                    <p role="alert" className="mt-3 rounded-sm border border-[#b44b37]/25 bg-[#f7e4de] px-4 py-3 text-sm text-[#8f3523]">
+                      {error}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleNextOnly}
+                    disabled={submitting}
+                    className="mt-4 rounded-sm bg-[#173f33] px-6 py-3 text-sm font-medium text-[#f8f5ee] transition hover:bg-[#215443] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {submitting ? "正在生成下一步…" : "继续下一步"}
+                  </button>
+                </div>
+              ) : currentTurn.status === "transcribed" && rerecordTurnId !== currentTurn.id ? (
                 <div className="mt-7 rounded-2xl border border-[#173f33]/12 bg-[#f7f3ea] p-5 sm:p-6">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -931,6 +1127,32 @@ export default function InterviewSessionPage() {
                     >
                       {audioLoading ? "正在加载录音…" : "播放我的录音"}
                     </button>
+                    {session.mode === "voice" && (
+                      <button
+                        type="button"
+                        disabled={submitting || voiceBusy}
+                        onClick={() => {
+                          if (
+                            !window.confirm(
+                              "确定要重新录音吗？新录音上传转写后将替换本题当前转写结果。",
+                            )
+                          ) {
+                            return;
+                          }
+                          setRerecordTurnId(currentTurn.id);
+                          setConsentGranted(true);
+                          setError(null);
+                          setNotice("已回到录音状态，录制完成后将重新转写本题");
+                          setAudioPreviewUrl((previous) => {
+                            if (previous) URL.revokeObjectURL(previous);
+                            return null;
+                          });
+                        }}
+                        className="rounded-sm border border-[#173f33]/20 px-5 py-3 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/40 disabled:opacity-60"
+                      >
+                        重新录音
+                      </button>
+                    )}
                     {currentTurn.asr_raw_text &&
                       currentTurn.asr_raw_text !== transcript && (
                         <button
@@ -952,11 +1174,13 @@ export default function InterviewSessionPage() {
                     修正后，语速与填充词等文本特征会按修正文本重新计算；停顿、静默率与 ASR 置信度保留自原录音。
                   </p>
                 </div>
-              ) : isVoiceMode ? (
+              ) : isVoiceMode || rerecordTurnId === currentTurn.id ? (
                 <div className="mt-7 rounded-2xl border border-[#173f33]/12 bg-[#f7f3ea] p-5 sm:p-6">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <p className="text-sm font-semibold text-[#223c31]">语音作答</p>
+                      <p className="text-sm font-semibold text-[#223c31]">
+                        {rerecordTurnId === currentTurn.id ? "重新录音（本题）" : "语音作答"}
+                      </p>
                       <p className="mt-1 text-xs leading-6 text-[#78847c]">
                         录音前需明确授权；录音仅用于本题转写与表达特征分析，加密存储，仅你本人可回放，教师不可访问。
                       </p>
@@ -995,8 +1219,19 @@ export default function InterviewSessionPage() {
                     )}
                     {!recording && !voiceBusy && (
                       <span className="text-xs leading-6 text-[#87938b]">
-                        点击开始录音会先弹出授权确认；停止后自动上传并转写。
+                        {rerecordTurnId === currentTurn.id
+                          ? "重新录音已沿用本题录音授权；停止后自动上传并重新转写。"
+                          : "点击开始录音会先弹出授权确认；停止后自动上传并转写。"}
                       </span>
+                    )}
+                    {rerecordTurnId === currentTurn.id && !recording && !voiceBusy && (
+                      <button
+                        type="button"
+                        onClick={() => setRerecordTurnId(null)}
+                        className="rounded-sm border border-[#173f33]/20 px-4 py-2.5 text-sm font-medium text-[#33473d] transition hover:border-[#173f33]/40"
+                      >
+                        取消重录，回到转写确认
+                      </button>
                     )}
                   </div>
 
@@ -1067,7 +1302,7 @@ export default function InterviewSessionPage() {
                     rows={9}
                     maxLength={5000}
                     value={answer}
-                    onChange={(event) => setAnswer(event.target.value)}
+                    onChange={(event) => handleAnswerChange(event.target.value)}
                     placeholder="建议先给结论，再说明原因和例子；如果涉及项目，请说明你的个人贡献与结果。"
                     className="mt-2 w-full resize-y rounded-xl border border-[#173f33]/18 bg-[#fdfbf7] px-4 py-4 text-sm leading-7 text-[#17231e] outline-none transition placeholder:text-[#9a9f98] focus:border-[#2d6a55] focus:ring-2 focus:ring-[#2d6a55]/15"
                   />
@@ -1102,7 +1337,7 @@ export default function InterviewSessionPage() {
 
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <p className="text-xs leading-6 text-[#87938b]">
-                      提交后系统会判断追问、换题或结束；刷新页面会恢复到当前待答题。
+                      提交后系统会判断追问、换题或结束；文字草稿会自动保存在本机，刷新页面会恢复草稿与当前待答题，提交后草稿清除。
                     </p>
                     <button
                       type="submit"
@@ -1148,7 +1383,7 @@ export default function InterviewSessionPage() {
                 <span className="text-xs text-[#78847c]">整场剩余</span>
                 <span
                   className={`font-mono text-3xl ${
-                    sessionRemaining <= 60 ? "text-[#a23f2b]" : "text-[#223c31]"
+                    !isCreated && sessionRemaining <= 60 ? "text-[#a23f2b]" : "text-[#223c31]"
                   }`}
                 >
                   {formatClock(sessionRemaining)}
@@ -1182,6 +1417,13 @@ export default function InterviewSessionPage() {
                   {currentTurn ? formatClock(questionRemaining) : "--:--"}
                 </span>
               </div>
+              {(isCreated || timerPaused) && (
+                <p className="mt-2 text-[11px] leading-5 text-[#23604d]">
+                  {isCreated
+                    ? "面试尚未开始，计时未启动，不会报超时。"
+                    : "页面隐藏期间计时已暂停，回来后继续。"}
+                </p>
+              )}
               <p className="mt-2 text-[11px] leading-5 text-[#87938b]">
                 单题建议时长{" "}
                 {currentTurn ? formatClock(currentTurn.per_question_limit_sec) : "--:--"}，
@@ -1227,7 +1469,7 @@ export default function InterviewSessionPage() {
           </section>
 
           <p className="px-1 text-[11px] leading-5 text-[#87938b]">
-            提示：中途刷新或关闭页面后重新进入本场面试，会从当前待回答的题目和计时状态恢复。
+            提示：中途刷新或关闭页面后重新进入本场面试，会从当前待回答的题目恢复；文字草稿保存在本机，页面隐藏/离线期间计时暂停。
           </p>
         </aside>
       </div>
