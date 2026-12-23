@@ -15,50 +15,48 @@ type HealthResult = {
   payload: HealthPayload | null;
 };
 
-type StackCard = {
-  label: string;
-  title: string;
-  detail: string;
-  state: string;
-  live: boolean;
-};
-
 const modules = [
   {
     index: "01",
     title: "用户与账号",
-    description: "注册登录、JWT 会话、三角色 RBAC 与个人中心",
-    stage: "阶段 1",
+    description: "注册登录、三角色权限与个人中心，面试记录与成长数据按账号隔离保存。",
+    href: "/me",
+    entry: "进入个人中心",
   },
   {
     index: "02",
     title: "岗位与题库",
-    description: "岗位配置、技能树、能力模型、四类题库与知识库",
-    stage: "阶段 2",
+    description: "Java 后端与 Web 前端两岗位的能力模型、技能树、四类题库与知识库。",
+    href: "/positions",
+    entry: "查看岗位与知识库",
   },
   {
     index: "03",
     title: "模拟面试",
-    description: "组卷、多轮追问、计时、断点续面与回放",
-    stage: "阶段 3–4",
+    description: "按岗位组卷，支持文字与语音作答、AI 多轮追问、计时提醒、断点续面与回放。",
+    href: "/interview",
+    entry: "开始模拟面试",
   },
   {
     index: "04",
     title: "智能评估",
-    description: "内容 4 维与表达 3 维评分、逐分依据与报告导出",
-    stage: "阶段 5",
+    description: "内容四维与表达三维评分，每项分数附引用原句的评分依据，报告可导出。",
+    href: "/interview",
+    entry: "查看评估报告",
   },
   {
     index: "05",
     title: "闭环反馈",
-    description: "短板诊断、资源推荐、周计划、成长曲线与复测",
-    stage: "阶段 6",
+    description: "跨场次短板诊断、学习资源推荐、练习计划、成长曲线与复测对比。",
+    href: "/feedback",
+    entry: "查看闭环反馈",
   },
   {
     index: "06",
     title: "系统管理",
-    description: "数据统计、模型配置、审计日志、备份与数据删除",
-    stage: "阶段 7",
+    description: "岗位题库维护、数据统计、模型配置、审计日志与数据删除。",
+    href: "/admin",
+    entry: "进入系统管理",
   },
 ];
 
@@ -86,32 +84,6 @@ export default async function HomePage() {
   const health = await getHealth();
   const apiDocsUrl = `${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8100"}/docs`;
 
-  const stackCards: StackCard[] = [
-    {
-      label: "API",
-      title: "FastAPI",
-      detail: health.payload
-        ? `v${health.payload.version} · ${health.payload.environment}`
-        : "Python 3.12 · 健康检查接口",
-      state: health.online ? "在线" : "未连接",
-      live: true,
-    },
-    {
-      label: "DATA",
-      title: "PostgreSQL 16",
-      detail: "题库、加密音频、评估报告与审计数据已接入",
-      state: "已接入",
-      live: true,
-    },
-    {
-      label: "WEB",
-      title: "Next.js 15",
-      detail: "TypeScript · Tailwind CSS · App Router",
-      state: "运行中",
-      live: true,
-    },
-  ];
-
   return (
     <div className="relative min-h-screen overflow-hidden">
       <div className="paper-grid pointer-events-none absolute inset-x-0 top-0 h-[720px]" />
@@ -126,19 +98,19 @@ export default async function HomePage() {
             <div>
               <div className="flex items-center gap-3 text-[11px] font-semibold tracking-[0.24em] text-[#a24c2f]">
                 <span className="h-px w-9 bg-[#a24c2f]" />
-                2027 届毕业设计 · 阶段 8
+                MOCK INTERVIEW LAB
               </div>
 
               <h1 className="mt-6 font-display text-5xl leading-[1.14] tracking-tight text-[#17231e] sm:text-6xl lg:text-7xl">
-                测试与答辩准备
+                模拟面试、智能评估
                 <br />
-                <span className="text-[#2d6a55]">已就绪。</span>
+                <span className="text-[#2d6a55]">与闭环反馈。</span>
               </h1>
 
               <p className="mt-7 max-w-xl text-[15px] leading-8 text-[#526158]">
-                六模块全部交付并完成全量验收：功能/异常/越权用例、评分合理性验证（高/中/低三档、重复一致性与维度区分）、
-                LLM/ASR/Embedding 降级测试、安全与授权删除、Chrome 录音授权流程、第三岗位配置驱动证明；
-                演示数据预置 3 场含复测记录，答辩演示脚本可按 10 分钟跑完主链路，测试报告与审核清单逐项可查。
+                面向 Java 后端与 Web 前端两个岗位的模拟面试系统：按岗位能力模型组卷，AI
+                面试官多轮追问，支持文字与语音作答；面试后从内容与表达两个方面给出带依据的评分报告，
+                并根据历次表现诊断短板、推荐学习资源、生成练习计划，复测时对比成长变化。
               </p>
 
               <div className="mt-9 flex flex-wrap items-center gap-3">
@@ -217,134 +189,38 @@ export default async function HomePage() {
                   </dd>
                 </div>
               </dl>
-
-              <div className="mt-6 border-t border-[#173f33]/10 pt-5">
-                <p className="text-[11px] font-semibold tracking-[0.18em] text-[#7b877f]">
-                  阶段 8 交付
-                </p>
-                <ul className="mt-3 space-y-2.5 text-sm text-[#3d5147]">
-                  {[
-                    "全量功能/异常/越权用例回归（测试报告逐项可查）",
-                    "评分合理性验证：三档排序、重复一致性与维度区分",
-                    "LLM/ASR/Embedding 三类降级独立故障注入",
-                    "演示数据预置：1 名学生 3 场记录含平行复测",
-                    "第三岗位仅加数据即可组卷、面试与评分",
-                    "10 分钟答辩演示脚本与最终审核清单",
-                  ].map(
-                    (item) => (
-                      <li key={item} className="flex items-center gap-2.5">
-                        <span className="grid h-4 w-4 place-items-center rounded-full bg-[#dce8de] text-[9px] font-bold text-[#23604d]">
-                          ✓
-                        </span>
-                        {item}
-                      </li>
-                    ),
-                  )}
-                </ul>
-              </div>
             </aside>
           </section>
 
-          <section aria-labelledby="stack-heading" className="pt-4">
-            <div className="flex items-end justify-between gap-4">
-              <div>
-                <p className="text-[11px] font-semibold tracking-[0.22em] text-[#a24c2f]">
-                  FOUNDATION
-                </p>
-                <h2
-                  id="stack-heading"
-                  className="mt-2 font-display text-2xl text-[#17231e] sm:text-3xl"
-                >
-                  系统底座
-                </h2>
-              </div>
-              <p className="hidden text-xs text-[#78847c] sm:block">
-                后端状态由服务端实时读取，不使用静态假数据
-              </p>
-            </div>
-
-            <div className="mt-6 grid gap-4 md:grid-cols-3">
-              {stackCards.map((card) => (
-                <article
-                  key={card.label}
-                  className="rounded-xl border border-[#173f33]/10 bg-[#fbf9f4]/75 p-5 transition hover:border-[#173f33]/25 hover:bg-[#fbf9f4]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-[10px] font-semibold tracking-[0.2em] text-[#87938b]">
-                      {card.label}
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                        card.state === "未连接"
-                          ? "bg-[#f4ddd5] text-[#95402e]"
-                          : card.live
-                            ? "bg-[#dce8de] text-[#23604d]"
-                            : "bg-[#ece8dd] text-[#6f6a5a]"
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          card.state === "未连接"
-                            ? "bg-[#b44b37]"
-                            : card.live
-                              ? "bg-[#2d6a55]"
-                              : "bg-[#97917f]"
-                        }`}
-                      />
-                      {card.state}
-                    </span>
-                  </div>
-                  <h3 className="mt-5 font-display text-xl text-[#17231e]">{card.title}</h3>
-                  <p className="mt-2 text-xs leading-6 text-[#637068]">{card.detail}</p>
-                </article>
-              ))}
-            </div>
-          </section>
-
-          <section id="roadmap" aria-labelledby="roadmap-heading" className="scroll-mt-8 pt-16">
+          <section aria-labelledby="modules-heading" className="pt-4">
             <div className="max-w-2xl">
               <p className="text-[11px] font-semibold tracking-[0.22em] text-[#a24c2f]">
-                ROADMAP
+                MODULES
               </p>
               <h2
-                id="roadmap-heading"
+                id="modules-heading"
                 className="mt-2 font-display text-2xl text-[#17231e] sm:text-3xl"
               >
-                六模块实施路线
+                系统功能
               </h2>
               <p className="mt-3 text-sm leading-7 text-[#637068]">
-                用户与账号、岗位题库、模拟面试（文字/语音）、智能评估与报告、闭环反馈与复测、系统管理与降级安全已在阶段 1–7 交付；阶段 8 已完成全量测试、演示数据预置与答辩准备。
+                从岗位与题库出发，完成一场模拟面试，得到智能评估报告，再进入闭环反馈针对性练习与复测。
               </p>
             </div>
 
             <div className="mt-8 grid gap-px overflow-hidden rounded-xl border border-[#173f33]/12 bg-[#173f33]/10 sm:grid-cols-2 lg:grid-cols-3">
               {modules.map((module) => (
                 <article key={module.index} className="bg-[#f7f3ea] p-6">
-                  <div className="flex items-center justify-between">
-                    <span className="font-display text-3xl text-[#b7b0a0]">{module.index}</span>
-                    <span
-                      className={`rounded-full px-2.5 py-1 text-[10px] font-medium ${
-                        ["01", "02", "03", "04", "05", "06"].includes(module.index)
-                          ? "bg-[#dce8de] text-[#23604d]"
-                          : "border border-[#173f33]/12 text-[#7a857e]"
-                      }`}
-                    >
-                      {module.stage}
-                    </span>
-                  </div>
+                  <span className="font-display text-3xl text-[#b7b0a0]">{module.index}</span>
                   <h3 className="mt-6 text-base font-semibold text-[#1f352b]">{module.title}</h3>
                   <p className="mt-2 text-xs leading-6 text-[#637068]">{module.description}</p>
-                  <p
-                    className={`mt-5 text-[11px] ${
-                      ["01", "02", "03", "04", "05", "06"].includes(module.index)
-                        ? "font-medium text-[#23604d]"
-                        : "text-[#989184]"
-                    }`}
+                  <Link
+                    className="mt-5 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#23604d] transition hover:text-[#173f33]"
+                    href={module.href}
                   >
-                    {["01", "02", "03", "04", "05", "06"].includes(module.index)
-                      ? "已交付并通过阶段验收"
-                      : "待后续阶段实现"}
-                  </p>
+                    {module.entry}
+                    <span aria-hidden="true">→</span>
+                  </Link>
                 </article>
               ))}
             </div>
@@ -353,7 +229,7 @@ export default async function HomePage() {
 
         <footer className="border-t border-[#173f33]/10 bg-[#ede8dc]/60">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-6 py-6 text-xs text-[#78847c] sm:flex-row sm:items-center sm:justify-between lg:px-10">
-            <p>大学生模拟面试智能评估与闭环反馈系统 · 阶段 8 测试与答辩准备</p>
+            <p>大学生模拟面试智能评估与闭环反馈系统</p>
             <p className="font-mono">Next.js 15 · FastAPI · PostgreSQL 16 / pgvector</p>
           </div>
         </footer>

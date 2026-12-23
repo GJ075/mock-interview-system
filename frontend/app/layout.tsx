@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "模拟面试智能评估与闭环反馈系统",
-  description: "大学生模拟面试智能评估与闭环反馈系统 — 阶段 0 脚手架",
+  description: "大学生模拟面试智能评估与闭环反馈系统",
 };
 
 export default function RootLayout({
